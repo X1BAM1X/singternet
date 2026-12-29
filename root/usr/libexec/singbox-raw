@@ -14,12 +14,39 @@ function tr(zh, en) {
 	return USE_ZH ? zh : en;
 }
 
-const RAW_FILE = '/etc/sing-box/raw.json';
-const RAW_NEW  = '/etc/sing-box/raw.json.new';
-const RAW_BAK  = '/etc/sing-box/raw.json.bak';
+const SETTINGS_FILE = '/etc/sing-box/singternet.json';
+let SETTINGS = {
+	service: 'sing-box-raw',
+	config_path: '/etc/sing-box/raw.json',
+	outbound_tag: 'main-out',
+	tun_interface: 'singtun0',
+	manage_dnsmasq: true
+};
+let _settingsRaw = readfile(SETTINGS_FILE);
+if (_settingsRaw != null) {
+	let _settingsObj = null;
+	try {
+		_settingsObj = json(_settingsRaw);
+	} catch (e) {}
+	if (_settingsObj && type(_settingsObj) == 'object') {
+		if (type(_settingsObj.service) == 'string' && match(_settingsObj.service, /^[A-Za-z0-9_.-]+$/))
+			SETTINGS.service = _settingsObj.service;
+		if (type(_settingsObj.config_path) == 'string' && match(_settingsObj.config_path, /^\/etc\/[A-Za-z0-9_.\/-]+\.json$/) && !match(_settingsObj.config_path, /[ \t\r\n]/))
+			SETTINGS.config_path = _settingsObj.config_path;
+		if (type(_settingsObj.outbound_tag) == 'string' && match(_settingsObj.outbound_tag, /^[A-Za-z0-9_.-]+$/))
+			SETTINGS.outbound_tag = _settingsObj.outbound_tag;
+		if (type(_settingsObj.tun_interface) == 'string' && match(_settingsObj.tun_interface, /^[A-Za-z0-9_.-]+$/))
+			SETTINGS.tun_interface = _settingsObj.tun_interface;
+		if (_settingsObj.manage_dnsmasq != null)
+			SETTINGS.manage_dnsmasq = (_settingsObj.manage_dnsmasq === true || _settingsObj.manage_dnsmasq === 1 || _settingsObj.manage_dnsmasq === '1' || _settingsObj.manage_dnsmasq === 'true');
+	}
+}
+let RAW_FILE = SETTINGS.config_path;
+let RAW_NEW = RAW_FILE + '.new';
+let RAW_BAK = RAW_FILE + '.bak';
 const STORE    = '/etc/sing-box/servers.json';
 const STORE_BAK = '/etc/sing-box/servers.json.bak';
-const SERVICE  = '/etc/init.d/sing-box-raw';
+let SERVICE  = '/etc/init.d/' + SETTINGS.service;
 const PROG     = '/usr/bin/sing-box';
 const CRON_FILE = '/etc/crontabs/root';
 const CRON_BEGIN = '# >>> singbox-raw subscription >>>';
@@ -71,7 +98,7 @@ function isRunning() {
 }
 
 function isEnabled() {
-	return (run('test -e /etc/rc.d/S99sing-box-raw').code == 0);
+	return (run('ls /etc/rc.d/S*' + SETTINGS.service + ' >/dev/null 2>&1').code == 0);
 }
 
 function inArray(arr, val) {
@@ -82,7 +109,7 @@ function inArray(arr, val) {
 }
 
 function tunUp() {
-	return (run('ip link show singtun0 >/dev/null 2>&1').code == 0);
+	return (run('ip link show ' + SETTINGS.tun_interface + ' >/dev/null 2>&1').code == 0);
 }
 
 function toBool(v) {
@@ -365,7 +392,7 @@ function importFromRaw() {
 	if (raw && type(raw.outbounds) == 'array') {
 		for (let i = 0; i < length(raw.outbounds); i++) {
 			let ob = raw.outbounds[i];
-			if (!ob || ob.tag != 'main-out' || ob.type == 'direct' || ob.type == 'block')
+			if (!ob || ob.tag != SETTINGS.outbound_tag || ob.type == 'direct' || ob.type == 'block')
 				continue;
 
 			let s = blankServer();
@@ -991,7 +1018,7 @@ function applyTransport(ob, s) {
 function buildOutbound(s) {
 	let ob = {
 		type: s.type,
-		tag: 'main-out'
+		tag: SETTINGS.outbound_tag
 	};
 
 	if (s.type == 'hysteria2') {
@@ -1325,7 +1352,7 @@ function applyServerToRaw(s) {
 	let oldServer = '';
 	let replaced = false;
 	for (let i = 0; i < length(outbounds); i++) {
-		if (outbounds[i] && outbounds[i].tag == 'main-out') {
+		if (outbounds[i] && outbounds[i].tag == SETTINGS.outbound_tag) {
 			oldServer = outbounds[i].server || '';
 			outbounds[i] = ob;
 			replaced = true;
@@ -1445,6 +1472,7 @@ function actionState() {
 		active: data.active || '',
 		servers: data.servers || [],
 		subscription: data.subscription || defaultSubscription(),
+		settings: SETTINGS,
 		rule_sets: rule_sets,
 		route_rules: route_rules,
 		dns_rules: dns_rules,
@@ -3492,7 +3520,7 @@ function actionTestNode(id) {
 		},
 		inbounds: [{ type: 'mixed', tag: 'test-in', listen: '127.0.0.1', listen_port: 15330 }],
 		outbounds: [{ type: 'direct', tag: 'direct-out' }, ob],
-		route: { auto_detect_interface: true, final: 'main-out', default_domain_resolver: 'domestic-dns' }
+		route: { auto_detect_interface: true, final: ob.tag, default_domain_resolver: 'domestic-dns' }
 	};
 	stopTestProcess();
 	if (!writefile(TEST_CFG, sprintf('%J\n', cfg)))
@@ -3528,6 +3556,88 @@ function actionTestNode(id) {
 	return { ok: false, error: tr('节点测试失败: ', 'Node test failed: ') + err };
 }
 
+function stripAnsi(s) {
+	let out = '';
+	let i = 0;
+	let n = length(s);
+	while (i < n) {
+		let c = substr(s, i, 1);
+		if (ord(c) == 27) {
+			i++;
+			if (i < n && substr(s, i, 1) == '[') {
+				i++;
+				while (i < n) {
+					let ch = substr(s, i, 1);
+					let o = ord(ch);
+					i++;
+					if (o >= 64 && o <= 126)
+						break;
+				}
+			}
+			continue;
+		}
+		out += c;
+		i++;
+	}
+	return out;
+}
+
+function actionLogs(linesArg) {
+	let n = int(trim(sprintf('%s', linesArg ?? '300')));
+	if (!isNumeric(trim(sprintf('%s', linesArg ?? '300'))) || n < 10)
+		n = 300;
+	if (n > 2000)
+		n = 2000;
+	let r = run('logread -e sing-box 2>/dev/null | tail -n ' + n);
+	let text = r.out ?? '';
+	if (trim(text) == '')
+		text = run('logread 2>/dev/null | grep -i "sing-box" | tail -n ' + n).out ?? '';
+	text = stripAnsi(text);
+	return { ok: true, service: SETTINGS.service, config: RAW_FILE, lines: n, text: text };
+}
+
+function actionSaveSettings(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	let service = trim(sprintf('%s', p.service ?? ''));
+	if (!match(service, /^[A-Za-z0-9_.-]+$/) || run('test -x ' + '/etc/init.d/' + service).code != 0)
+		return { ok: false, error: tr('服务名无效或 /etc/init.d 下不存在该服务', 'Invalid service name or service not found in /etc/init.d') };
+	let configPath = trim(sprintf('%s', p.config_path ?? ''));
+	if (configPath == '' || length(configPath) > 512 || !match(configPath, /^\/etc\/[A-Za-z0-9_.\/-]+\.json$/) || match(configPath, /[ \t\r\n]/))
+		return { ok: false, error: tr('配置路径必须是 /etc 下的 .json 文件', 'Config path must be a .json file under /etc') };
+	let raw = readJson(configPath);
+	if (!raw || type(raw) != 'object')
+		return { ok: false, error: tr('配置路径不存在或 JSON 无效', 'Config path does not exist or contains invalid JSON') };
+	let chk = run(PROG + ' check -c ' + shQuote(configPath));
+	if (chk.code != 0)
+		return { ok: false, error: tr('sing-box check 失败: ', 'sing-box check failed: ') + trim(chk.out) };
+	let outboundTag = trim(sprintf('%s', p.outbound_tag ?? 'main-out'));
+	if (!match(outboundTag, /^[A-Za-z0-9_.-]+$/))
+		return { ok: false, error: tr('出站标签格式不正确', 'Invalid outbound tag') };
+	let tunIface = trim(sprintf('%s', p.tun_interface ?? 'singtun0'));
+	if (!match(tunIface, /^[A-Za-z0-9_.-]+$/))
+		return { ok: false, error: tr('TUN 接口名格式不正确', 'Invalid TUN interface name') };
+	let manage = SETTINGS.manage_dnsmasq;
+	if (p.manage_dnsmasq != null)
+		manage = toBool(p.manage_dnsmasq);
+	let newSettings = {
+		service: service,
+		config_path: configPath,
+		outbound_tag: outboundTag,
+		tun_interface: tunIface,
+		manage_dnsmasq: manage
+	};
+	if (!writeJson(SETTINGS_FILE, newSettings))
+		return { ok: false, error: tr('无法写入设置文件', 'Cannot write settings file') };
+	return { ok: true, settings: newSettings };
+}
+
 function actionStart() {
 	let chk = run(PROG + ' check -c ' + RAW_FILE);
 	if (chk.code != 0)
@@ -3538,14 +3648,16 @@ function actionStart() {
 			stopAndWait();
 		run(SERVICE + ' start');
 		if (!waitRunning())
-			return { ok: false, error: tr('sing-box-raw 启动失败，请查看 logread', 'sing-box-raw failed to start, check logread') };
+			return { ok: false, error: tr('服务启动失败，请查看日志', 'Service failed to start, check logs') };
 	}
-	setDnsProxy();
+	if (SETTINGS.manage_dnsmasq)
+		setDnsProxy();
 	return { ok: true };
 }
 
 function actionStop() {
-	setDnsDirect();
+	if (SETTINGS.manage_dnsmasq)
+		setDnsDirect();
 	if (isRunning())
 		run(SERVICE + ' stop');
 	return { ok: true };
@@ -3557,8 +3669,9 @@ function actionRestart() {
 		return { ok: false, error: tr('配置校验失败: ', 'Config validation failed: ') + trim(chk.out) };
 
 	if (!restartService())
-		return { ok: false, error: tr('sing-box-raw 重启失败，请查看 logread', 'sing-box-raw failed to restart, check logread') };
-	setDnsProxy();
+		return { ok: false, error: tr('服务重启失败，请查看日志', 'Service failed to restart, check logs') };
+	if (SETTINGS.manage_dnsmasq)
+		setDnsProxy();
 	return { ok: true };
 }
 
@@ -3577,7 +3690,7 @@ let lockActions = [
 	'subscription-save', 'subscription-update', 'subscription-auto',
 	'save-rule-set', 'delete-rule-set',
 	'save-config-rule', 'delete-config-rule', 'move-config-rule', 'save-routing-settings',
-	'delete-subscription-nodes', 'restore-backup', 'test-node', 'move-node'
+	'delete-subscription-nodes', 'restore-backup', 'test-node', 'move-node', 'save-settings'
 ];
 let locked = false;
 if (inArray(lockActions, action)) {
@@ -3639,6 +3752,10 @@ if (res == null) {
 		res = actionMoveNode(ARGV[1] ?? '');
 	else if (action == 'restore-backup')
 		res = actionRestoreBackup();
+	else if (action == 'save-settings')
+		res = actionSaveSettings(ARGV[1] ?? '');
+	else if (action == 'logs')
+		res = actionLogs(ARGV[1] ?? '300');
 	else
 		res = { ok: false, error: tr('未知操作: ', 'Unknown action: ') + action };
 }

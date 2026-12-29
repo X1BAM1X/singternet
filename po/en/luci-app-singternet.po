@@ -843,9 +843,78 @@ msgstr "No nodes yet. Import or add one below."
 msgid "手动添加 / 编辑节点"
 msgstr "Add / Edit Node Manually"
 
+msgid "日志已刷新"
+msgstr "Logs refreshed"
+
+msgid "刷新日志"
+msgstr "Refresh Logs"
+
+msgid "日志已复制"
+msgstr "Logs copied"
+
+msgid "复制日志"
+msgstr "Copy Logs"
+
+msgid "Sing-box 日志"
+msgstr "Sing-box Logs"
+
+msgid "服务 / 配置"
+msgstr "Service / Config"
+
+msgid "显示最近 300 行 logread 中与 sing-box 相关的日志（自动去除 ANSI 颜色码）。"
+msgstr "Shows the latest 300 sing-box related lines from logread (ANSI color codes stripped)."
+
+msgid "设置已保存"
+msgstr "Settings saved"
+
+msgid "保存设置"
+msgstr "Save Settings"
+
+msgid "通用设置"
+msgstr "General Settings"
+
+msgid "用于适配不同的 sing-box 服务与配置。默认值保持与旧版 sing-box-raw 完全兼容。修改服务名或配置路径后请确认目标配置有效，并在需要时手动重启对应服务。"
+msgstr "Adapt Singternet to a different sing-box service and configuration. Defaults remain fully compatible with the legacy sing-box-raw setup. After changing the service name or config path, make sure the target config is valid and restart the corresponding service if needed."
+
+msgid "服务名"
+msgstr "Service Name"
+
+msgid "对应 /etc/init.d/<服务名>，默认 sing-box-raw"
+msgstr "Corresponds to /etc/init.d/<service-name>; default is sing-box-raw"
+
+msgid "配置文件路径"
+msgstr "Config File Path"
+
+msgid "/etc 下的 .json 路径，默认 /etc/sing-box/raw.json"
+msgstr ".json path under /etc; default is /etc/sing-box/raw.json"
+
+msgid "出站标签"
+msgstr "Outbound Tag"
+
+msgid "当前节点写入/替换的 outbound tag，默认 main-out"
+msgstr "Outbound tag written/replaced for the active node; default is main-out"
+
+msgid "TUN 接口名"
+msgstr "TUN Interface"
+
+msgid "用于状态检测和重启等待，默认 singtun0"
+msgstr "Used for status detection and restart wait; default is singtun0"
+
+msgid "管理 dnsmasq"
+msgstr "Manage dnsmasq"
+
+msgid "启动/停止/重启时自动切换 dnsmasq 上游到 127.0.0.1#5333"
+msgstr "Automatically switch dnsmasq upstream to 127.0.0.1#5333 on start/stop/restart"
+
 msgid "导入链接"
 msgstr "Import Link"
 
 msgid "代理服务器列表"
 msgstr "Proxy Servers"
+
+msgid "日志"
+msgstr "Logs"
+
+msgid "设置"
+msgstr "Settings"
 

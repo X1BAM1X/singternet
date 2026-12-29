@@ -21,8 +21,13 @@ start_service() {
 restart() {
 	stop
 	local i=0
+	local tun_iface="singtun0"
+	if [ -f /etc/sing-box/singternet.json ]; then
+		tun_iface="$(sed -n 's/.*"tun_interface"[ ]*:[ ]*"\([^"]*\)".*/\1/p' /etc/sing-box/singternet.json 2>/dev/null | head -n 1)"
+		[ -n "$tun_iface" ] || tun_iface="singtun0"
+	fi
 	while [ $i -lt 12 ]; do
-		[ ! -e /sys/class/net/singtun0 ] && break
+		[ ! -e "/sys/class/net/$tun_iface" ] && break
 		sleep 1
 		i=$((i + 1))
 	done

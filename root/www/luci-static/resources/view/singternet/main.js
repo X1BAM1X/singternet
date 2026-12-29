@@ -186,8 +186,18 @@ function inputRow(label, field, desc) {
 
 return view.extend({
 	load: function() {
-		return call(['state']).catch(function(err) {
-			return { ok: false, error: err.message || String(err) };
+		return Promise.all([
+			call(['state']).catch(function(err) {
+				return { ok: false, error: err.message || String(err) };
+			}),
+			call(['logs', '300']).catch(function(err) {
+				return { ok: false, error: err.message || String(err) };
+			})
+		]).then(function(res) {
+			var st = res[0];
+			if (st && st.ok)
+				st.logs = res[1];
+			return st;
 		});
 	},
 
@@ -1530,6 +1540,119 @@ return view.extend({
 		]);
 		resetForm();
 
+		/* ---- 日志 ---- */
+		var logText = E('textarea', {
+			'class': 'cbi-input-textarea',
+			'rows': 24,
+			'readonly': 'readonly',
+			'style': 'width:100%;font-family:monospace;font-size:0.85em;white-space:pre;'
+		});
+		logText.value = (state.logs && state.logs.ok && state.logs.text) ? state.logs.text : '';
+		var logRefreshBtn = E('button', {
+			'class': 'btn cbi-button cbi-button-action',
+			'click': function(ev) {
+				var btn = ev.currentTarget;
+				btn.disabled = true;
+				call(['logs', '300']).then(function(res) {
+					logText.value = res.text || '';
+					logText.scrollTop = logText.scrollHeight;
+					notifyOk(_('日志已刷新'));
+					btn.disabled = false;
+				}).catch(function(err) {
+					btn.disabled = false;
+					notifyError(err);
+				});
+			}
+		}, _('刷新日志'));
+		var logCopyBtn = E('button', {
+			'class': 'btn cbi-button',
+			'click': function() {
+				try {
+					if (navigator.clipboard && navigator.clipboard.writeText) {
+						navigator.clipboard.writeText(logText.value).then(function() { notifyOk(_('日志已复制')); });
+					} else {
+						logText.select();
+						document.execCommand('copy');
+						notifyOk(_('日志已复制'));
+					}
+				} catch (e) {
+					notifyError(e);
+				}
+			}
+		}, _('复制日志'));
+		var logServiceInfo = (state.logs && state.logs.ok)
+			? ((state.logs.service || '') + ' / ' + (state.logs.config || ''))
+			: '';
+		var logsSection = E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('Sing-box 日志')),
+			E('div', { 'class': 'cbi-value' }, [
+				E('label', { 'class': 'cbi-value-title' }, _('服务 / 配置')),
+				E('div', { 'class': 'cbi-value-field' }, [
+					E('span', {}, logServiceInfo || '-'),
+					E('div', { 'class': 'cbi-value-description' },
+						_('显示最近 300 行 logread 中与 sing-box 相关的日志（自动去除 ANSI 颜色码）。'))
+				])
+			]),
+			logText,
+			E('div', { 'class': 'cbi-value' }, [
+				E('label', { 'class': 'cbi-value-title' }, ''),
+				E('div', { 'class': 'cbi-value-field', 'style': 'margin-top:0.5em;' }, [logRefreshBtn, ' ', logCopyBtn])
+			])
+		]);
+
+		/* ---- 通用设置 ---- */
+		var stSettings = state.settings || {};
+		function settingsInput(value, placeholder) {
+			var el = E('input', {
+				'type': 'text',
+				'class': 'cbi-input-text',
+				'placeholder': placeholder || '',
+				'style': 'width:100%;max-width:480px;'
+			});
+			el.value = value || '';
+			return el;
+		}
+		var fSetService = settingsInput(stSettings.service || 'sing-box-raw', 'sing-box-raw');
+		var fSetConfig = settingsInput(stSettings.config_path || '/etc/sing-box/raw.json', '/etc/sing-box/raw.json');
+		var fSetOutbound = settingsInput(stSettings.outbound_tag || 'main-out', 'main-out');
+		var fSetTun = settingsInput(stSettings.tun_interface || 'singtun0', 'singtun0');
+		var fSetDnsmasq = E('input', { 'type': 'checkbox' });
+		fSetDnsmasq.checked = (stSettings.manage_dnsmasq !== false);
+		var settingsSaveBtn = E('button', {
+			'class': 'btn cbi-button cbi-button-positive important',
+			'click': function(ev) {
+				var btn = ev.currentTarget;
+				btn.disabled = true;
+				call(['save-settings', JSON.stringify({
+					service: fSetService.value.trim(),
+					config_path: fSetConfig.value.trim(),
+					outbound_tag: fSetOutbound.value.trim(),
+					tun_interface: fSetTun.value.trim(),
+					manage_dnsmasq: fSetDnsmasq.checked
+				})]).then(function() {
+					notifyOk(_('设置已保存'));
+					window.location.reload();
+				}).catch(function(err) {
+					btn.disabled = false;
+					notifyError(err);
+				});
+			}
+		}, _('保存设置'));
+		var settingsSection = E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('通用设置')),
+			E('p', { 'class': 'cbi-section-descr' },
+				_('用于适配不同的 sing-box 服务与配置。默认值保持与旧版 sing-box-raw 完全兼容。修改服务名或配置路径后请确认目标配置有效，并在需要时手动重启对应服务。')),
+			inputRow(_('服务名'), fSetService, _('对应 /etc/init.d/<服务名>，默认 sing-box-raw')),
+			inputRow(_('配置文件路径'), fSetConfig, _('/etc 下的 .json 路径，默认 /etc/sing-box/raw.json')),
+			inputRow(_('出站标签'), fSetOutbound, _('当前节点写入/替换的 outbound tag，默认 main-out')),
+			inputRow(_('TUN 接口名'), fSetTun, _('用于状态检测和重启等待，默认 singtun0')),
+			inputRow(_('管理 dnsmasq'), E('label', {}, [fSetDnsmasq, ' ', _('启动/停止/重启时自动切换 dnsmasq 上游到 127.0.0.1#5333')])),
+			E('div', { 'class': 'cbi-value' }, [
+				E('label', { 'class': 'cbi-value-title' }, ''),
+				E('div', { 'class': 'cbi-value-field' }, [settingsSaveBtn])
+			])
+		]);
+
 		/* ---- 选项卡 ---- */
 		var tabButtons = {};
 		var tabPanels = {};
@@ -1538,7 +1661,9 @@ return view.extend({
 			{ id: 'subscription', title: _('订阅链接'), content: subscriptionSection },
 			{ id: 'servers', title: _('代理服务器列表'), content: listSection },
 			{ id: 'rulesets', title: _('规则集'), content: rulesTabContent },
-			{ id: 'form', title: _('手动添加 / 编辑节点'), content: formSection }
+			{ id: 'form', title: _('手动添加 / 编辑节点'), content: formSection },
+			{ id: 'logs', title: _('日志'), content: logsSection },
+			{ id: 'settings', title: _('设置'), content: settingsSection }
 		];
 		var tabList = [];
 		var tabPanelList = [];

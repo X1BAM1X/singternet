@@ -121,6 +121,8 @@ root/
 - `/etc/sing-box/raw.json.bak` 和 `/etc/sing-box/servers.json.bak` — 自动保留的上一版备份
 - 切换节点时自动更新 TUN `route_exclude_address` 中的当前节点 IP 字面量
 - 启动/停止不会改变开机自启，开机自启使用单独按钮控制
+- `/etc/sing-box/singternet.json` — 可选兼容设置：服务名、配置路径、出站标签、TUN 接口名以及是否管理 dnsmasq
+- 日志选项卡显示最近的 sing-box `logread` 日志（最近 300 行，自动去除 ANSI 颜色码）
 
 ## 语言支持
 

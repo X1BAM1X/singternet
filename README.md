@@ -128,6 +128,8 @@ root/
 - `/etc/sing-box/raw.json.bak` and `/etc/sing-box/servers.json.bak` — automatic previous-version backups
 - Switching nodes automatically updates the TUN `route_exclude_address` entry for the active node's IP literal
 - Start/stop controls do not change boot autostart; use the separate autostart button
+- `/etc/sing-box/singternet.json` — optional compatibility settings: service name, config path, outbound tag, TUN interface, and whether to manage dnsmasq
+- Logs tab shows recent sing-box `logread` output (last 300 lines, ANSI colors stripped)
 
 ## Language support
 
