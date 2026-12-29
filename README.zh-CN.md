@@ -139,6 +139,18 @@ python3 scripts/po2lmo.py po/en/luci-app-singternet.po \
 - LuCI 切换语言：系统 → 系统 → 语言和界面 → 语言，或执行
   `uci set luci.main.lang='en' && uci commit luci` 后重新登录。
 
+## 从零开始（首次初始化）
+
+如果 `/etc/sing-box/raw.json` 不存在，页面会显示初始化区域：
+
+- 生成最小可用基础配置：TUN 入站、DNS `127.0.0.1:5333`、mixed `127.0.0.1:5330`（所有接口）、`direct-out` 和 `main-out` 占位。
+- 写入前会先执行 `sing-box check` 校验。
+- 初始化前会显示警告：
+  - 如果检测到其他 TUN 接口（OpenClash / PassWall / HomeProxy 等），提示先停用，避免 TUN / 路由冲突。
+  - 显示当前 dnsmasq 的 `server` / `noresolv` / `cachesize`；已有自定义 DNS 的用户建议先关闭“管理 dnsmasq”。
+- 初始化后导入节点/订阅或手动添加节点，再启动服务。
+- 初始化操作不会覆盖已存在的非空配置文件。
+
 ## 路由器安装
 
 从 GitHub Releases 下载最新版本：

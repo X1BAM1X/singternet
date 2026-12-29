@@ -1429,9 +1429,97 @@ function restartWithRollback(snap, wasRunning) {
 	return { ok: false, error: tr('服务重启失败，已回滚到之前的配置', 'Service failed to restart; rolled back to previous config') };
 }
 
+function detectTunInterfaces() {
+	let out = run('ls /sys/class/net 2>/dev/null').out ?? '';
+	let parts = split(trim(out), '\n');
+	let list = [];
+	for (let i = 0; i < length(parts); i++) {
+		let name = trim(parts[i]);
+		if (name == '')
+			continue;
+		if (run('test -e ' + shQuote('/sys/class/net/' + name + '/tun_flags')).code == 0)
+			push(list, name);
+	}
+	return list;
+}
+
+function getDnsmasqState() {
+	let servers = trim(run('uci -q get dhcp.@dnsmasq[0].server 2>/dev/null').out ?? '');
+	let noresolv = trim(run('uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null').out ?? '');
+	let cachesize = trim(run('uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null').out ?? '');
+	let normServers = trim(replace(servers, '\n', ' '));
+	let tokens = split(normServers, ' ');
+	let known = true;
+	for (let i = 0; i < length(tokens); i++) {
+		let t = trim(tokens[i]);
+		if (t != '' && t != '127.0.0.1#5333' && t != '223.5.5.5' && t != '119.29.29.29')
+			known = false;
+	}
+	let custom = !known;
+	if (noresolv != '' && noresolv != '1')
+		custom = true;
+	if (cachesize != '' && cachesize != '0')
+		custom = true;
+	return { servers: normServers, noresolv: noresolv, cachesize: cachesize, custom: custom };
+}
+
+function buildDefaultRawConfig() {
+	let tag = SETTINGS.outbound_tag;
+	let tun = SETTINGS.tun_interface;
+	return {
+		log: { level: 'warn', timestamp: true },
+		dns: {
+			servers: [{ type: 'udp', tag: 'domestic-dns', server: '223.5.5.5', server_port: 53 }],
+			final: 'domestic-dns',
+			strategy: 'prefer_ipv4',
+			cache_capacity: 8192,
+			optimistic: true,
+			timeout: '5s'
+		},
+		inbounds: [
+			{
+				type: 'tun', tag: 'tun-in', interface_name: tun,
+				address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+				mtu: 9000, dns_mode: 'disabled',
+				auto_route: true, auto_redirect: true, strict_route: false,
+				route_exclude_address: [
+					'10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+					'172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/4',
+					'fc00::/7', 'fe80::/10', 'ff00::/8'
+				]
+			},
+			{ type: 'direct', tag: 'dns-in', listen: '127.0.0.1', listen_port: 5333 },
+			{ type: 'mixed', tag: 'mixed-in', listen: '::', listen_port: 5330 }
+		],
+		outbounds: [
+			{ type: 'direct', tag: 'direct-out' },
+			{ type: 'direct', tag: tag },
+			{ type: 'block', tag: 'block-out' }
+		],
+		route: {
+			rules: [
+				{ inbound: ['dns-in'], action: 'hijack-dns' },
+				{ port: 53, action: 'hijack-dns' },
+				{ ip_is_private: true, outbound: 'direct-out' },
+				{ domain_suffix: ['.lan', '.local'], outbound: 'direct-out' }
+			],
+			rule_set: [],
+			final: tag,
+			auto_detect_interface: true,
+			default_domain_resolver: 'domestic-dns'
+		}
+	};
+}
+
 function actionState() {
 	let data = loadStore();
 	let v = run(PROG + ' version -n');
+	let configExists = (readfile(RAW_FILE) != null);
+	let configValid = false;
+	if (configExists)
+		configValid = (run(PROG + ' check -c ' + shQuote(RAW_FILE)).code == 0);
+	let tuns = detectTunInterfaces();
+	let dnsmasq = getDnsmasqState();
 	let rule_sets = [];
 	let raw = readJson(RAW_FILE);
 	if (raw && raw.route && type(raw.route) == 'object' && type(raw.route.rule_set) == 'array') {
@@ -1484,6 +1572,11 @@ function actionState() {
 			raw: (run('test -f ' + shQuote(RAW_BAK)).code == 0),
 			store: (run('test -f ' + shQuote(STORE_BAK)).code == 0)
 		},
+		config_exists: configExists,
+		config_valid: configValid,
+		service_exists: (run('test -x ' + shQuote(SERVICE)).code == 0),
+		tun_interfaces: tuns,
+		dnsmasq: dnsmasq,
 		version: trim(v.out || '')
 	};
 }
@@ -3638,6 +3731,40 @@ function actionSaveSettings(payload) {
 	return { ok: true, settings: newSettings };
 }
 
+function actionInitConfig(payload) {
+	let p = {};
+	if (payload != null && payload != '') {
+		try {
+			p = json(payload);
+		} catch (e) {
+			return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+		}
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	if (readfile(RAW_FILE) != null)
+		return { ok: false, error: tr('配置文件已存在，初始化不会覆盖已有配置', 'Config file already exists; initialization will not overwrite it') };
+	let raw = buildDefaultRawConfig();
+	if (!writefile(RAW_NEW, sprintf('%J\n', raw)))
+		return { ok: false, error: tr('无法写入临时配置', 'Cannot write temporary config') };
+	chmod(RAW_NEW, 384);
+	let chk = run(PROG + ' check -c ' + shQuote(RAW_NEW));
+	if (chk.code != 0) {
+		unlink(RAW_NEW);
+		return { ok: false, error: tr('sing-box check 失败: ', 'sing-box check failed: ') + trim(chk.out) };
+	}
+	if (!rename(RAW_NEW, RAW_FILE)) {
+		unlink(RAW_NEW);
+		return { ok: false, error: tr('无法替换 raw.json', 'Cannot replace raw.json') };
+	}
+	chmod(RAW_FILE, 384);
+	if (p.manage_dnsmasq != null) {
+		SETTINGS.manage_dnsmasq = toBool(p.manage_dnsmasq);
+		writeJson(SETTINGS_FILE, SETTINGS);
+	}
+	return { ok: true, path: RAW_FILE, settings: SETTINGS };
+}
+
 function actionStart() {
 	let chk = run(PROG + ' check -c ' + RAW_FILE);
 	if (chk.code != 0)
@@ -3690,7 +3817,7 @@ let lockActions = [
 	'subscription-save', 'subscription-update', 'subscription-auto',
 	'save-rule-set', 'delete-rule-set',
 	'save-config-rule', 'delete-config-rule', 'move-config-rule', 'save-routing-settings',
-	'delete-subscription-nodes', 'restore-backup', 'test-node', 'move-node', 'save-settings'
+	'delete-subscription-nodes', 'restore-backup', 'test-node', 'move-node', 'save-settings', 'init-config'
 ];
 let locked = false;
 if (inArray(lockActions, action)) {
@@ -3754,6 +3881,8 @@ if (res == null) {
 		res = actionRestoreBackup();
 	else if (action == 'save-settings')
 		res = actionSaveSettings(ARGV[1] ?? '');
+	else if (action == 'init-config')
+		res = actionInitConfig(ARGV[1] ?? '');
 	else if (action == 'logs')
 		res = actionLogs(ARGV[1] ?? '300');
 	else

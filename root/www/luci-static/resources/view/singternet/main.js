@@ -1642,6 +1642,11 @@ return view.extend({
 			E('h3', {}, _('通用设置')),
 			E('p', { 'class': 'cbi-section-descr' },
 				_('用于适配不同的 sing-box 服务与配置。默认值保持与旧版 sing-box-raw 完全兼容。修改服务名或配置路径后请确认目标配置有效，并在需要时手动重启对应服务。')),
+			E('div', { 'class': 'alert-message warning' }, [
+				E('strong', {}, _('注意：')),
+				' ',
+				_('“管理 dnsmasq”开启时，启动/停止/重启会改写 dhcp.@dnsmasq[0] 的 server / noresolv / cachesize 并重启 dnsmasq；如果已有自定义 DNS 配置，请先备份 /etc/config/dhcp 或关闭此项。TUN 接口名与配置文件内的 tun inbound 必须一致，且不要与其它代理的 TUN 冲突。')
+			]),
 			inputRow(_('服务名'), fSetService, _('对应 /etc/init.d/<服务名>，默认 sing-box-raw')),
 			inputRow(_('配置文件路径'), fSetConfig, _('/etc 下的 .json 路径，默认 /etc/sing-box/raw.json')),
 			inputRow(_('出站标签'), fSetOutbound, _('当前节点写入/替换的 outbound tag，默认 main-out')),
@@ -1652,6 +1657,56 @@ return view.extend({
 				E('div', { 'class': 'cbi-value-field' }, [settingsSaveBtn])
 			])
 		]);
+
+		/* ---- 初始化 ---- */
+		var initSection = null;
+		if (!state.config_exists) {
+			var curTuns = state.tun_interfaces || [];
+			var curDnsmasq = state.dnsmasq || {};
+			var initTun = (state.settings && state.settings.tun_interface) || 'singtun0';
+			var initManage = E('input', { 'type': 'checkbox' });
+			initManage.checked = !(curDnsmasq.custom || (state.settings && state.settings.manage_dnsmasq === false));
+			var initBtn = E('button', {
+				'class': 'btn cbi-button cbi-button-positive important',
+				'click': function(ev) {
+					var btn = ev.currentTarget;
+					btn.disabled = true;
+					call(['init-config', JSON.stringify({ manage_dnsmasq: initManage.checked })]).then(function() {
+						notifyOk(_('基础配置已生成，请导入或添加节点后启动服务'));
+						window.location.reload();
+					}).catch(function(err) {
+						btn.disabled = false;
+						notifyError(err);
+					});
+				}
+			}, _('初始化基础配置'));
+			initSection = E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('初始化 Sing-box 配置')),
+				E('p', {}, _('检测到当前配置文件不存在。可以生成一份最小可用的基础配置（TUN + DNS 5333 + mixed 5330 + direct-out/main-out 占位）。')),
+				E('div', { 'class': 'alert-message warning' }, [
+					E('strong', {}, _('初始化警告：')),
+					E('ul', {}, [
+						E('li', {}, _('将在配置文件中声明 TUN 入站（接口 ') + initTun + _('，auto_route + auto_redirect），并监听 DNS 127.0.0.1:5333 和 mixed 5330。')),
+						E('li', {}, _('如果路由器上已有 OpenClash / PassWall / HomeProxy 等其他代理，或已存在其他 TUN 接口，请先停用，避免 TUN / 路由冲突。') + (curTuns.length ? _(' 当前检测到 TUN：') + curTuns.join(', ') : '')),
+						E('li', {}, _('如果开启“管理 dnsmasq”，启动/停止服务会改写 dhcp.@dnsmasq[0] 的 server / noresolv / cachesize 并重启 dnsmasq。当前 dnsmasq：servers=') + (curDnsmasq.servers || _('(空)')) + ', noresolv=' + (curDnsmasq.noresolv || _('(空)')) + ', cachesize=' + (curDnsmasq.cachesize || _('(空)')) + _('。已有自定义 DNS 的用户建议关闭此项。'))
+					])
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('初始化后启用管理 dnsmasq')),
+					E('div', { 'class': 'cbi-value-field' }, [
+						E('label', {}, [initManage, ' ', _('启动/停止时自动切换 dnsmasq 上游')]),
+						' ',
+						initBtn
+					])
+				])
+			]);
+		} else if (!state.config_valid) {
+			initSection = E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('配置校验警告')),
+				E('div', { 'class': 'alert-message warning' },
+					_('当前配置文件存在但 sing-box check 未通过，请先修复配置文件；初始化只会在配置文件不存在时生成，不会覆盖已有配置。'))
+			]);
+		}
 
 		/* ---- 选项卡 ---- */
 		var tabButtons = {};
@@ -1723,11 +1778,14 @@ return view.extend({
 			E('div', { 'class': 'cbi-tabcontainer-content' }, tabPanelList)
 		]);
 
-		return E('div', {}, [
+		var rootChildren = [
 			E('h2', {}, _('Singternet 代理管理面板')),
-			statusSection,
-			tabsContainer
-		]);
+			statusSection
+		];
+		if (initSection)
+			rootChildren.push(initSection);
+		rootChildren.push(tabsContainer);
+		return E('div', {}, rootChildren);
 	},
 
 	handleSaveApply: null,

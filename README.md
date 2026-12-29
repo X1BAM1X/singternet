@@ -146,6 +146,18 @@ python3 scripts/po2lmo.py po/en/luci-app-singternet.po \
 - Switch UI language in LuCI: System → System → Language and Style → Language, or set
   `uci set luci.main.lang='en' && uci commit luci` and re-login.
 
+## First-time Setup (from zero)
+
+If `/etc/sing-box/raw.json` does not exist yet, the UI shows an initialization section:
+
+- Generates a minimal working config: TUN inbound, DNS `127.0.0.1:5333`, mixed `127.0.0.1:5330` (all interfaces), `direct-out` and a placeholder `main-out`.
+- Validates the generated config with `sing-box check` before writing.
+- Shows warnings before initialization:
+  - TUN conflict warning if other TUN interfaces exist (OpenClash / PassWall / HomeProxy etc. must be stopped first).
+  - dnsmasq warning showing current `server` / `noresolv` / `cachesize`; users with custom DNS should disable "Manage dnsmasq" before initializing.
+- After initialization, import a node/subscription or add a node manually, then start the service.
+- Existing non-empty config files are never overwritten by the initialization action.
+
 ## Install on router
 
 Download the latest release from the GitHub Releases page:

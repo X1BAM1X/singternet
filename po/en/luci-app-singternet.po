@@ -876,6 +876,12 @@ msgstr "General Settings"
 msgid "用于适配不同的 sing-box 服务与配置。默认值保持与旧版 sing-box-raw 完全兼容。修改服务名或配置路径后请确认目标配置有效，并在需要时手动重启对应服务。"
 msgstr "Adapt Singternet to a different sing-box service and configuration. Defaults remain fully compatible with the legacy sing-box-raw setup. After changing the service name or config path, make sure the target config is valid and restart the corresponding service if needed."
 
+msgid "注意："
+msgstr "Note: "
+
+msgid "“管理 dnsmasq”开启时，启动/停止/重启会改写 dhcp.@dnsmasq[0] 的 server / noresolv / cachesize 并重启 dnsmasq；如果已有自定义 DNS 配置，请先备份 /etc/config/dhcp 或关闭此项。TUN 接口名与配置文件内的 tun inbound 必须一致，且不要与其它代理的 TUN 冲突。"
+msgstr "When \"Manage dnsmasq\" is enabled, start/stop/restart rewrites dhcp.@dnsmasq[0] server / noresolv / cachesize and restarts dnsmasq. If you already have custom DNS settings, back up /etc/config/dhcp first or disable this option. The TUN interface name must match the tun inbound in the config and must not conflict with other proxies."
+
 msgid "服务名"
 msgstr "Service Name"
 
@@ -905,6 +911,54 @@ msgstr "Manage dnsmasq"
 
 msgid "启动/停止/重启时自动切换 dnsmasq 上游到 127.0.0.1#5333"
 msgstr "Automatically switch dnsmasq upstream to 127.0.0.1#5333 on start/stop/restart"
+
+msgid "基础配置已生成，请导入或添加节点后启动服务"
+msgstr "Base configuration generated; import or add a node, then start the service"
+
+msgid "初始化基础配置"
+msgstr "Initialize Base Config"
+
+msgid "初始化 Sing-box 配置"
+msgstr "Initialize Sing-box Config"
+
+msgid "检测到当前配置文件不存在。可以生成一份最小可用的基础配置（TUN + DNS 5333 + mixed 5330 + direct-out/main-out 占位）。"
+msgstr "No configuration file was found. You can generate a minimal working base config (TUN + DNS 5333 + mixed 5330 + direct-out/main-out placeholder)."
+
+msgid "初始化警告："
+msgstr "Initialization warning: "
+
+msgid "将在配置文件中声明 TUN 入站（接口"
+msgstr "The generated config declares a TUN inbound (interface "
+
+msgid "，auto_route + auto_redirect），并监听 DNS 127.0.0.1:5333 和 mixed 5330。"
+msgstr ", auto_route + auto_redirect) and listens on DNS 127.0.0.1:5333 and mixed 5330."
+
+msgid "如果路由器上已有 OpenClash / PassWall / HomeProxy 等其他代理，或已存在其他 TUN 接口，请先停用，避免 TUN / 路由冲突。"
+msgstr "If OpenClash / PassWall / HomeProxy or another proxy is already running, or another TUN interface exists, disable it first to avoid TUN / routing conflicts."
+
+msgid "当前检测到 TUN："
+msgstr " Detected TUN interfaces: "
+
+msgid "如果开启“管理 dnsmasq”，启动/停止服务会改写 dhcp.@dnsmasq[0] 的 server / noresolv / cachesize 并重启 dnsmasq。当前 dnsmasq：servers="
+msgstr "If \"Manage dnsmasq\" is enabled, start/stop rewrites dhcp.@dnsmasq[0] server / noresolv / cachesize and restarts dnsmasq. Current dnsmasq: servers="
+
+msgid "(空)"
+msgstr "(empty)"
+
+msgid "。已有自定义 DNS 的用户建议关闭此项。"
+msgstr ". Users with existing custom DNS should disable this option."
+
+msgid "初始化后启用管理 dnsmasq"
+msgstr "Enable dnsmasq management after initialization"
+
+msgid "启动/停止时自动切换 dnsmasq 上游"
+msgstr "Automatically switch dnsmasq upstream on start/stop"
+
+msgid "配置校验警告"
+msgstr "Config Validation Warning"
+
+msgid "当前配置文件存在但 sing-box check 未通过，请先修复配置文件；初始化只会在配置文件不存在时生成，不会覆盖已有配置。"
+msgstr "The config file exists but sing-box check failed. Fix the config first; initialization only creates a config when none exists and will not overwrite an existing one."
 
 msgid "导入链接"
 msgstr "Import Link"
