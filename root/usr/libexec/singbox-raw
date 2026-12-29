@@ -1,0 +1,3649 @@
+#!/usr/bin/ucode
+'use strict';
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { readfile, writefile, unlink, rename, chmod, popen } from 'fs';
+
+let uiLangArg = (length(ARGV) > 1) ? trim(sprintf('%s', ARGV[length(ARGV) - 1] ?? '')) : '';
+if (!match(uiLangArg, /^(zh|en)([-_][A-Za-z]+)?$/i))
+	uiLangArg = sprintf('%s', getenv('SINGBOX_RAW_LANG') ?? '');
+let UI_LANG = lc(uiLangArg);
+let USE_ZH = (UI_LANG == '' || match(UI_LANG, /^zh/));
+
+function tr(zh, en) {
+	return USE_ZH ? zh : en;
+}
+
+const RAW_FILE = '/etc/sing-box/raw.json';
+const RAW_NEW  = '/etc/sing-box/raw.json.new';
+const RAW_BAK  = '/etc/sing-box/raw.json.bak';
+const STORE    = '/etc/sing-box/servers.json';
+const STORE_BAK = '/etc/sing-box/servers.json.bak';
+const SERVICE  = '/etc/init.d/sing-box-raw';
+const PROG     = '/usr/bin/sing-box';
+const CRON_FILE = '/etc/crontabs/root';
+const CRON_BEGIN = '# >>> singbox-raw subscription >>>';
+const CRON_END = '# <<< singbox-raw subscription <<<';
+const TEST_CFG = '/tmp/singbox-raw-test.json';
+const TEST_PID = '/tmp/singbox-raw-test.pid';
+const TEST_LOG = '/tmp/singbox-raw-test.log';
+const LOCK_DIR = '/tmp/singbox-raw.lock';
+const DEFAULT_UA = 'sing-box-raw/1.4';
+const SS_METHODS = [
+	'aes-128-gcm', 'aes-192-gcm', 'aes-256-gcm',
+	'aes-128-ctr', 'aes-192-ctr', 'aes-256-ctr',
+	'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305',
+	'chacha20-ietf', 'rc4-md5', 'none',
+	'2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm',
+	'2022-blake3-chacha20-poly1305'
+];
+
+function run(cmd) {
+	let p = popen('( ' + cmd + ' ) 2>&1', 'r');
+	if (!p)
+		return { code: 127, out: '' };
+	let out = p.read('all') ?? '';
+	let code = p.close() ?? 1;
+	return { code: code, out: out };
+}
+
+function readJson(path) {
+	let s = readfile(path);
+	if (s == null)
+		return null;
+	try {
+		return json(s);
+	} catch (e) {
+		return null;
+	}
+}
+
+function writeJson(path, obj) {
+	let ok = writefile(path, sprintf('%J\n', obj));
+	if (ok)
+		chmod(path, 384);
+	return ok;
+}
+
+function isRunning() {
+	let r = run(SERVICE + ' status');
+	return (r.code == 0 && trim(r.out) == 'running');
+}
+
+function isEnabled() {
+	return (run('test -e /etc/rc.d/S99sing-box-raw').code == 0);
+}
+
+function inArray(arr, val) {
+	for (let i = 0; i < length(arr); i++)
+		if (arr[i] == val)
+			return true;
+	return false;
+}
+
+function tunUp() {
+	return (run('ip link show singtun0 >/dev/null 2>&1').code == 0);
+}
+
+function toBool(v) {
+	return (v === true || v === 1 || v === '1' || v === 'true');
+}
+
+function defaultSubscription() {
+	return {
+		url: '', interval: 0, user_agent: '',
+		last_update: 0, last_attempt: 0, last_count: 0, last_skipped: 0,
+		last_error: ''
+	};
+}
+
+function snapshotConfig() {
+	return {
+		raw: readfile(RAW_FILE),
+		raw_bak: readfile(RAW_BAK),
+		store: readfile(STORE),
+		store_bak: readfile(STORE_BAK),
+		cron: readfile(CRON_FILE)
+	};
+}
+
+function restoreConfigSnapshot(snap) {
+	if (!snap)
+		return;
+	let list = [
+		{ p: RAW_FILE, d: snap.raw },
+		{ p: RAW_BAK, d: snap.raw_bak },
+		{ p: STORE, d: snap.store },
+		{ p: STORE_BAK, d: snap.store_bak },
+		{ p: CRON_FILE, d: snap.cron }
+	];
+	for (let i = 0; i < length(list); i++) {
+		if (list[i].d != null && writefile(list[i].p, list[i].d))
+			chmod(list[i].p, 384);
+	}
+	run('/etc/init.d/cron restart >/dev/null 2>&1');
+}
+
+function ensureSubscription(data) {
+	if (!data.subscription || type(data.subscription) != 'object')
+		data.subscription = defaultSubscription();
+	else {
+		let def = defaultSubscription();
+		for (let k, v in def)
+			if (data.subscription[k] == null)
+				data.subscription[k] = v;
+	}
+	return data.subscription;
+}
+
+function shQuote(s) {
+	let out = "'";
+	for (let i = 0; i < length(s); i++) {
+		let c = substr(s, i, 1);
+		if (c == "'")
+			out += "'\\''";
+		else
+			out += c;
+	}
+	return out + "'";
+}
+
+function b64decode(s) {
+	let t = trim(sprintf('%s', s ?? ''));
+	if (t == '')
+		return '';
+	let out = [];
+	for (let i = 0; i < length(t); i++) {
+		let c = substr(t, i, 1);
+		if (c == '-')
+			c = '+';
+		else if (c == '_')
+			c = '/';
+		if (c == '\n' || c == '\r' || c == ' ' || c == '\t')
+			continue;
+		push(out, c);
+	}
+	t = join('', out);
+	while (length(t) % 4 != 0)
+		t += '=';
+	let d = b64dec(t);
+	return (d == null) ? '' : d;
+}
+
+function parseHostPort(hostport, defaultPort) {
+	let host = hostport;
+	let port = defaultPort;
+	if (substr(hostport, 0, 1) == '[') {
+		let rb = index(hostport, ']');
+		if (rb < 0)
+			return { error: tr('链接格式错误：IPv6 地址缺少 ]', 'Invalid link: IPv6 address is missing ]') };
+		host = substr(hostport, 1, rb - 1);
+		let tail = substr(hostport, rb + 1);
+		if (substr(tail, 0, 1) == ':')
+			port = int(substr(tail, 1));
+		return { host: host, port: port };
+	}
+	let colons = 0, colon = -1;
+	for (let i = 0; i < length(hostport); i++) {
+		if (substr(hostport, i, 1) == ':') {
+			colons++;
+			colon = i;
+		}
+	}
+	if (colons == 1) {
+		host = substr(hostport, 0, colon);
+		port = int(substr(hostport, colon + 1));
+	}
+	return { host: host, port: port };
+}
+
+function serverKey(s) {
+	if (s.type == 'hysteria2')
+		return 'hysteria2|' + s.server + '|' + int(s.port) + '|' + s.password;
+	if (s.type == 'shadowsocks')
+		return 'shadowsocks|' + s.server + '|' + int(s.port) + '|' + s.method + '|' + s.password;
+	if (s.type == 'vless' || s.type == 'vmess')
+		return s.type + '|' + s.server + '|' + int(s.port) + '|' + s.uuid;
+	return s.type + '|' + s.server + '|' + int(s.port) + '|' + s.password;
+}
+
+function readCommonTls(ob, s) {
+	let tls = ob.tls || {};
+	s.sni = tls.server_name || '';
+	s.insecure = (tls.insecure == true);
+	s.tls = (tls.enabled == true);
+	s.tls_disable_sni = (tls.disable_sni == true);
+	if (tls.alpn && length(tls.alpn) > 0) s.tls_alpn = join(',', tls.alpn);
+	s.tls_min_version = tls.min_version || '';
+	s.tls_max_version = tls.max_version || '';
+	if (tls.cipher_suites && length(tls.cipher_suites) > 0) s.tls_cipher_suites = join(',', tls.cipher_suites);
+	if (tls.curve_preferences && length(tls.curve_preferences) > 0) s.tls_curve_preferences = join(',', tls.curve_preferences);
+	if (tls.certificate_public_key_sha256 && length(tls.certificate_public_key_sha256) > 0) s.tls_certificate_public_key_sha256 = join(',', tls.certificate_public_key_sha256);
+	s.tls_client_certificate_path = tls.client_certificate_path || '';
+	s.tls_client_key_path = tls.client_key_path || '';
+	s.tls_handshake_timeout = tls.handshake_timeout || '';
+	if (tls.ech && tls.ech.enabled == true) {
+		s.tls_ech_enabled = true;
+		s.tls_ech_config_path = tls.ech.config_path || '';
+		s.tls_ech_query_server_name = tls.ech.query_server_name || '';
+	}
+	if (tls.utls && type(tls.utls) == 'object' && tls.utls.fingerprint)
+		s.tls_utls_fingerprint = tls.utls.fingerprint;
+	if (tls.reality && type(tls.reality) == 'object' && tls.reality.enabled == true) {
+		s.tls_reality_enabled = true;
+		s.tls_reality_public_key = tls.reality.public_key || '';
+		s.tls_reality_short_id = tls.reality.short_id || '';
+	}
+}
+
+function readCommonTransport(ob, s) {
+	if (ob.transport && type(ob.transport) == 'object') {
+		s.transport_type = ob.transport.type || '';
+		s.transport_path = ob.transport.path || '';
+		s.transport_service_name = ob.transport.service_name || '';
+		if (ob.transport.headers && type(ob.transport.headers) == 'object' && ob.transport.headers.Host)
+			s.transport_host = ob.transport.headers.Host;
+	}
+	if (ob.type == 'vmess') {
+		s.vmess_security = ob.security || 'auto';
+		if (ob.alter_id != null)
+			s.vmess_alter_id = sprintf('%s', ob.alter_id);
+	}
+}
+
+function readCommonDial(ob, s) {
+	s.detour = ob.detour || '';
+	s.bind_interface = ob.bind_interface || '';
+	s.inet4_bind_address = ob.inet4_bind_address || '';
+	s.inet6_bind_address = ob.inet6_bind_address || '';
+	s.bind_address_no_port = (ob.bind_address_no_port == true);
+	if (ob.routing_mark != null) s.routing_mark = sprintf('%s', ob.routing_mark);
+	s.reuse_addr = (ob.reuse_addr == true);
+	s.netns = ob.netns || '';
+	s.connect_timeout = ob.connect_timeout || '';
+	s.tcp_fast_open = (ob.tcp_fast_open == true);
+	s.tcp_multi_path = (ob.tcp_multi_path == true);
+	s.disable_tcp_keep_alive = (ob.disable_tcp_keep_alive == true);
+	s.tcp_keep_alive = ob.tcp_keep_alive || '';
+	s.tcp_keep_alive_interval = ob.tcp_keep_alive_interval || '';
+	s.udp_fragment = (ob.udp_fragment == true);
+	if (type(ob.domain_resolver) == 'string') s.domain_resolver = ob.domain_resolver;
+}
+
+function blankServer() {
+	return {
+		id: '',
+		name: '',
+		type: 'hysteria2',
+		server: '',
+		port: 443,
+		password: '',
+		method: 'aes-128-gcm',
+		uuid: '',
+		flow: '',
+		vmess_security: 'auto',
+		vmess_alter_id: '0',
+		transport_type: '',
+		transport_path: '',
+		transport_host: '',
+		transport_service_name: '',
+		source: 'manual',
+		sni: '',
+		insecure: false,
+		obfs_type: '',
+		obfs_password: '',
+		tls: true,
+		server_ports: '',
+		hop_interval: '',
+		hop_interval_max: '',
+		up_mbps: '',
+		down_mbps: '',
+		bbr_profile: '',
+		brutal_debug: false,
+		disable_chrome_parrot: false,
+		obfs_min_packet_size: '',
+		obfs_max_packet_size: '',
+		network: '',
+		tls_disable_sni: false,
+		tls_alpn: '',
+		tls_min_version: '',
+		tls_max_version: '',
+		tls_cipher_suites: '',
+		tls_curve_preferences: '',
+		tls_utls_fingerprint: '',
+		tls_reality_enabled: false,
+		tls_reality_public_key: '',
+		tls_reality_short_id: '',
+		tls_certificate_public_key_sha256: '',
+		tls_client_certificate_path: '',
+		tls_client_key_path: '',
+		tls_handshake_timeout: '',
+		tls_ech_enabled: false,
+		tls_ech_config_path: '',
+		tls_ech_query_server_name: '',
+		initial_packet_size: '',
+		disable_path_mtu_discovery: false,
+		idle_timeout: '',
+		keep_alive_period: '',
+		stream_receive_window: '',
+		connection_receive_window: '',
+		max_concurrent_streams: '',
+		detour: '',
+		bind_interface: '',
+		inet4_bind_address: '',
+		inet6_bind_address: '',
+		bind_address_no_port: false,
+		routing_mark: '',
+		reuse_addr: false,
+		netns: '',
+		connect_timeout: '',
+		tcp_fast_open: false,
+		tcp_multi_path: false,
+		disable_tcp_keep_alive: false,
+		tcp_keep_alive: '',
+		tcp_keep_alive_interval: '',
+		udp_fragment: false,
+		domain_resolver: '',
+		realm_enabled: false,
+		realm_server_url: '',
+		realm_token: '',
+		realm_realm_id: '',
+		realm_stun_servers: '',
+		realm_ip_version: '',
+		realm_port_mapping_enabled: false,
+		realm_port_mapping_timeout: '',
+		realm_port_mapping_lifetime: '',
+		realm_http_client: ''
+	};
+}
+
+function importFromRaw() {
+	let raw = readJson(RAW_FILE);
+	let servers = [];
+	let active = '';
+
+	if (raw && type(raw.outbounds) == 'array') {
+		for (let i = 0; i < length(raw.outbounds); i++) {
+			let ob = raw.outbounds[i];
+			if (!ob || ob.tag != 'main-out' || ob.type == 'direct' || ob.type == 'block')
+				continue;
+
+			let s = blankServer();
+			s.id = 'node-1';
+			s.name = tr('默认节点 (', 'Default node (') + (ob.type || 'proxy') + ')';
+			s.type = ob.type || 'hysteria2';
+			s.server = ob.server || '';
+			s.port = int(ob.server_port || 443);
+			s.password = ob.password || '';
+			s.uuid = ob.uuid || '';
+			s.method = ob.method || 'aes-128-gcm';
+
+			let tls = ob.tls || {};
+			s.sni = tls.server_name || '';
+			s.insecure = (tls.insecure == true);
+			s.tls = (tls.enabled == true);
+			readCommonTls(ob, s);
+			readCommonTransport(ob, s);
+			if (ob.type == 'vless' || ob.type == 'trojan')
+				s.tls = true;
+
+			if (ob.type == 'hysteria2') {
+				let obfs = ob.obfs || {};
+				s.obfs_type = obfs.type || '';
+				s.obfs_password = obfs.password || '';
+				if (obfs.min_packet_size != null)
+					s.obfs_min_packet_size = sprintf('%s', obfs.min_packet_size);
+				if (obfs.max_packet_size != null)
+					s.obfs_max_packet_size = sprintf('%s', obfs.max_packet_size);
+				if (ob.server_ports && length(ob.server_ports) > 0)
+					s.server_ports = join(', ', ob.server_ports);
+				s.hop_interval = ob.hop_interval || '';
+				s.hop_interval_max = ob.hop_interval_max || '';
+				if (ob.up_mbps != null) s.up_mbps = sprintf('%s', ob.up_mbps);
+				if (ob.down_mbps != null) s.down_mbps = sprintf('%s', ob.down_mbps);
+				s.bbr_profile = ob.bbr_profile || '';
+				s.brutal_debug = (ob.brutal_debug == true);
+				s.disable_chrome_parrot = (ob.disable_chrome_parrot == true);
+				s.network = ob.network || '';
+				s.tls_disable_sni = (tls.disable_sni == true);
+				if (tls.alpn && length(tls.alpn) > 0) s.tls_alpn = join(',', tls.alpn);
+				s.tls_min_version = tls.min_version || '';
+				s.tls_max_version = tls.max_version || '';
+				if (tls.cipher_suites && length(tls.cipher_suites) > 0) s.tls_cipher_suites = join(',', tls.cipher_suites);
+				if (tls.curve_preferences && length(tls.curve_preferences) > 0) s.tls_curve_preferences = join(',', tls.curve_preferences);
+				if (tls.certificate_public_key_sha256 && length(tls.certificate_public_key_sha256) > 0) s.tls_certificate_public_key_sha256 = join(',', tls.certificate_public_key_sha256);
+				s.tls_client_certificate_path = tls.client_certificate_path || '';
+				s.tls_client_key_path = tls.client_key_path || '';
+				s.tls_handshake_timeout = tls.handshake_timeout || '';
+				if (tls.ech && tls.ech.enabled == true) {
+					s.tls_ech_enabled = true;
+					s.tls_ech_config_path = tls.ech.config_path || '';
+					s.tls_ech_query_server_name = tls.ech.query_server_name || '';
+				}
+				if (ob.initial_packet_size != null) s.initial_packet_size = sprintf('%s', ob.initial_packet_size);
+				s.disable_path_mtu_discovery = (ob.disable_path_mtu_discovery == true);
+				s.idle_timeout = ob.idle_timeout || '';
+				s.keep_alive_period = ob.keep_alive_period || '';
+				s.stream_receive_window = ob.stream_receive_window || '';
+				s.connection_receive_window = ob.connection_receive_window || '';
+				if (ob.max_concurrent_streams != null) s.max_concurrent_streams = sprintf('%s', ob.max_concurrent_streams);
+				s.detour = ob.detour || '';
+				s.bind_interface = ob.bind_interface || '';
+				s.inet4_bind_address = ob.inet4_bind_address || '';
+				s.inet6_bind_address = ob.inet6_bind_address || '';
+				s.bind_address_no_port = (ob.bind_address_no_port == true);
+				if (ob.routing_mark != null) s.routing_mark = sprintf('%s', ob.routing_mark);
+				s.reuse_addr = (ob.reuse_addr == true);
+				s.netns = ob.netns || '';
+				s.connect_timeout = ob.connect_timeout || '';
+				s.tcp_fast_open = (ob.tcp_fast_open == true);
+				s.tcp_multi_path = (ob.tcp_multi_path == true);
+				s.disable_tcp_keep_alive = (ob.disable_tcp_keep_alive == true);
+				s.tcp_keep_alive = ob.tcp_keep_alive || '';
+				s.tcp_keep_alive_interval = ob.tcp_keep_alive_interval || '';
+				s.udp_fragment = (ob.udp_fragment == true);
+				if (type(ob.domain_resolver) == 'string') s.domain_resolver = ob.domain_resolver;
+				if (ob.realm && type(ob.realm) == 'object') {
+					let rl = ob.realm;
+					s.realm_enabled = true;
+					s.realm_server_url = rl.server_url || '';
+					s.realm_token = rl.token || '';
+					s.realm_realm_id = rl.realm_id || '';
+					if (rl.stun_servers && length(rl.stun_servers) > 0) s.realm_stun_servers = join(',', rl.stun_servers);
+					if (rl.ip_version != null) s.realm_ip_version = sprintf('%s', rl.ip_version);
+					if (rl.port_mapping && rl.port_mapping.enabled == true) {
+						s.realm_port_mapping_enabled = true;
+						s.realm_port_mapping_timeout = rl.port_mapping.timeout || '';
+						s.realm_port_mapping_lifetime = rl.port_mapping.lifetime || '';
+					}
+					if (type(rl.http_client) == 'string') s.realm_http_client = rl.http_client;
+				}
+			}
+
+			if (ob.type == 'vless') {
+				s.flow = ob.flow || '';
+				if (tls.utls && type(tls.utls) == 'object' && tls.utls.fingerprint)
+					s.tls_utls_fingerprint = tls.utls.fingerprint;
+				if (tls.reality && type(tls.reality) == 'object' && tls.reality.enabled == true) {
+					s.tls_reality_enabled = true;
+					s.tls_reality_public_key = tls.reality.public_key || '';
+					s.tls_reality_short_id = tls.reality.short_id || '';
+				}
+				s.tls_disable_sni = (tls.disable_sni == true);
+				if (tls.alpn && length(tls.alpn) > 0) s.tls_alpn = join(',', tls.alpn);
+				s.tls_min_version = tls.min_version || '';
+				s.tls_max_version = tls.max_version || '';
+				if (tls.cipher_suites && length(tls.cipher_suites) > 0) s.tls_cipher_suites = join(',', tls.cipher_suites);
+				if (tls.curve_preferences && length(tls.curve_preferences) > 0) s.tls_curve_preferences = join(',', tls.curve_preferences);
+				if (tls.certificate_public_key_sha256 && length(tls.certificate_public_key_sha256) > 0) s.tls_certificate_public_key_sha256 = join(',', tls.certificate_public_key_sha256);
+				s.tls_client_certificate_path = tls.client_certificate_path || '';
+				s.tls_client_key_path = tls.client_key_path || '';
+				s.tls_handshake_timeout = tls.handshake_timeout || '';
+				if (tls.ech && tls.ech.enabled == true) {
+					s.tls_ech_enabled = true;
+					s.tls_ech_config_path = tls.ech.config_path || '';
+					s.tls_ech_query_server_name = tls.ech.query_server_name || '';
+				}
+				s.detour = ob.detour || '';
+				s.bind_interface = ob.bind_interface || '';
+				s.inet4_bind_address = ob.inet4_bind_address || '';
+				s.inet6_bind_address = ob.inet6_bind_address || '';
+				s.bind_address_no_port = (ob.bind_address_no_port == true);
+				if (ob.routing_mark != null) s.routing_mark = sprintf('%s', ob.routing_mark);
+				s.reuse_addr = (ob.reuse_addr == true);
+				s.netns = ob.netns || '';
+				s.connect_timeout = ob.connect_timeout || '';
+				s.tcp_fast_open = (ob.tcp_fast_open == true);
+				s.tcp_multi_path = (ob.tcp_multi_path == true);
+				s.disable_tcp_keep_alive = (ob.disable_tcp_keep_alive == true);
+				s.tcp_keep_alive = ob.tcp_keep_alive || '';
+				s.tcp_keep_alive_interval = ob.tcp_keep_alive_interval || '';
+				s.udp_fragment = (ob.udp_fragment == true);
+				if (type(ob.domain_resolver) == 'string') s.domain_resolver = ob.domain_resolver;
+			}
+
+			readCommonDial(ob, s);
+			push(servers, s);
+			active = s.id;
+			break;
+		}
+	}
+
+	return { active: active, servers: servers, subscription: defaultSubscription() };
+}
+
+function loadStore() {
+	let data = readJson(STORE);
+	if (data && type(data.servers) == 'array') {
+		if (data.active == null)
+			data.active = '';
+		let def = blankServer();
+		for (let i = 0; i < length(data.servers); i++) {
+			for (let k, v in def) {
+				if (data.servers[i][k] == null)
+					data.servers[i][k] = v;
+			}
+		}
+		ensureSubscription(data);
+		return data;
+	}
+	data = importFromRaw();
+	writeJson(STORE, data);
+	return data;
+}
+
+function saveStore(data) {
+	let old = readfile(STORE);
+	if (old != null) {
+		if (writefile(STORE_BAK, old))
+			chmod(STORE_BAK, 384);
+	}
+	return writeJson(STORE, data);
+}
+
+function nextId(data) {
+	let max = 0;
+	for (let i = 0; i < length(data.servers); i++) {
+		let m = match(data.servers[i].id || '', /^node-([0-9]+)$/);
+		if (m && int(m[1]) > max)
+			max = int(m[1]);
+	}
+	return 'node-' + (max + 1);
+}
+
+function findServer(data, id) {
+	for (let i = 0; i < length(data.servers); i++)
+		if (data.servers[i].id == id)
+			return data.servers[i];
+	return null;
+}
+
+function sv(p, k) {
+	let v = p[k];
+	if (v == null)
+		return '';
+	return trim(sprintf('%s', v));
+}
+
+function splitList(v) {
+	let s = trim(sprintf('%s', v ?? ''));
+	let norm = [];
+	for (let i = 0; i < length(s); i++) {
+		let c = substr(s, i, 1);
+		if (c == ',' || c == ' ' || c == '\t' || c == '\n' || c == '\r')
+			push(norm, ' ');
+		else
+			push(norm, c);
+	}
+	let parts = split(join('', norm), ' ');
+	let out = [];
+	for (let i = 0; i < length(parts); i++) {
+		let t = trim(parts[i]);
+		if (t != '')
+			push(out, t);
+	}
+	return out;
+}
+
+function normalizeRangeToken(t) {
+	let out = [];
+	for (let i = 0; i < length(t); i++) {
+		let c = substr(t, i, 1);
+		push(out, c == '-' ? ':' : c);
+	}
+	return join('', out);
+}
+
+function parsePortRanges(v) {
+	let raw = splitList(v);
+	let out = [];
+	for (let i = 0; i < length(raw); i++) {
+		let t = normalizeRangeToken(raw[i]);
+		if (t != '')
+			push(out, t);
+	}
+	return out;
+}
+
+function validDuration(v) {
+	return match(v, /^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$/);
+}
+
+function isNumeric(v) {
+	return match(v, /^[0-9]+$/);
+}
+
+function normalizeServer(p, s) {
+	s.name = sv(p, 'name');
+	s.type = sv(p, 'type');
+	if (s.type == '') s.type = 'hysteria2';
+	s.server = sv(p, 'server');
+	s.password = sprintf('%s', p.password ?? '');
+	s.method = sv(p, 'method');
+	if (s.method == '') s.method = 'aes-128-gcm';
+	s.uuid = sv(p, 'uuid');
+	s.flow = sv(p, 'flow');
+	s.vmess_security = sv(p, 'vmess_security');
+	if (s.vmess_security == '') s.vmess_security = 'auto';
+	s.vmess_alter_id = sv(p, 'vmess_alter_id');
+	if (s.vmess_alter_id == '') s.vmess_alter_id = '0';
+	s.transport_type = sv(p, 'transport_type');
+	s.transport_path = sv(p, 'transport_path');
+	s.transport_host = sv(p, 'transport_host');
+	s.transport_service_name = sv(p, 'transport_service_name');
+	s.source = sv(p, 'source');
+	if (s.source == '') s.source = 'manual';
+	s.sni = sv(p, 'sni');
+	s.insecure = toBool(p.insecure);
+	s.obfs_type = sv(p, 'obfs_type');
+	s.obfs_password = sprintf('%s', p.obfs_password ?? '');
+	s.tls = toBool(p.tls);
+	s.server_ports = sv(p, 'server_ports');
+	s.hop_interval = sv(p, 'hop_interval');
+	s.hop_interval_max = sv(p, 'hop_interval_max');
+	s.up_mbps = sv(p, 'up_mbps');
+	s.down_mbps = sv(p, 'down_mbps');
+	s.bbr_profile = sv(p, 'bbr_profile');
+	s.brutal_debug = toBool(p.brutal_debug);
+	s.disable_chrome_parrot = toBool(p.disable_chrome_parrot);
+	s.obfs_min_packet_size = sv(p, 'obfs_min_packet_size');
+	s.obfs_max_packet_size = sv(p, 'obfs_max_packet_size');
+	s.network = sv(p, 'network');
+	s.tls_disable_sni = toBool(p.tls_disable_sni);
+	s.tls_alpn = sv(p, 'tls_alpn');
+	s.tls_min_version = sv(p, 'tls_min_version');
+	s.tls_max_version = sv(p, 'tls_max_version');
+	s.tls_cipher_suites = sv(p, 'tls_cipher_suites');
+	s.tls_curve_preferences = sv(p, 'tls_curve_preferences');
+	s.tls_utls_fingerprint = sv(p, 'tls_utls_fingerprint');
+	s.tls_reality_enabled = toBool(p.tls_reality_enabled);
+	s.tls_reality_public_key = sv(p, 'tls_reality_public_key');
+	s.tls_reality_short_id = sv(p, 'tls_reality_short_id');
+	s.tls_certificate_public_key_sha256 = sv(p, 'tls_certificate_public_key_sha256');
+	s.tls_client_certificate_path = sv(p, 'tls_client_certificate_path');
+	s.tls_client_key_path = sv(p, 'tls_client_key_path');
+	s.tls_handshake_timeout = sv(p, 'tls_handshake_timeout');
+	s.tls_ech_enabled = toBool(p.tls_ech_enabled);
+	s.tls_ech_config_path = sv(p, 'tls_ech_config_path');
+	s.tls_ech_query_server_name = sv(p, 'tls_ech_query_server_name');
+	s.initial_packet_size = sv(p, 'initial_packet_size');
+	s.disable_path_mtu_discovery = toBool(p.disable_path_mtu_discovery);
+	s.idle_timeout = sv(p, 'idle_timeout');
+	s.keep_alive_period = sv(p, 'keep_alive_period');
+	s.stream_receive_window = sv(p, 'stream_receive_window');
+	s.connection_receive_window = sv(p, 'connection_receive_window');
+	s.max_concurrent_streams = sv(p, 'max_concurrent_streams');
+	s.detour = sv(p, 'detour');
+	s.bind_interface = sv(p, 'bind_interface');
+	s.inet4_bind_address = sv(p, 'inet4_bind_address');
+	s.inet6_bind_address = sv(p, 'inet6_bind_address');
+	s.bind_address_no_port = toBool(p.bind_address_no_port);
+	s.routing_mark = sv(p, 'routing_mark');
+	s.reuse_addr = toBool(p.reuse_addr);
+	s.netns = sv(p, 'netns');
+	s.connect_timeout = sv(p, 'connect_timeout');
+	s.tcp_fast_open = toBool(p.tcp_fast_open);
+	s.tcp_multi_path = toBool(p.tcp_multi_path);
+	s.disable_tcp_keep_alive = toBool(p.disable_tcp_keep_alive);
+	s.tcp_keep_alive = sv(p, 'tcp_keep_alive');
+	s.tcp_keep_alive_interval = sv(p, 'tcp_keep_alive_interval');
+	s.udp_fragment = toBool(p.udp_fragment);
+	s.domain_resolver = sv(p, 'domain_resolver');
+	s.realm_enabled = toBool(p.realm_enabled);
+	s.realm_server_url = sv(p, 'realm_server_url');
+	s.realm_token = sv(p, 'realm_token');
+	s.realm_realm_id = sv(p, 'realm_realm_id');
+	s.realm_stun_servers = sv(p, 'realm_stun_servers');
+	s.realm_ip_version = sv(p, 'realm_ip_version');
+	s.realm_port_mapping_enabled = toBool(p.realm_port_mapping_enabled);
+	s.realm_port_mapping_timeout = sv(p, 'realm_port_mapping_timeout');
+	s.realm_port_mapping_lifetime = sv(p, 'realm_port_mapping_lifetime');
+	s.realm_http_client = sv(p, 'realm_http_client');
+
+	if (s.type == 'vless' || s.type == 'trojan')
+		s.tls = true;
+
+	let ps = sv(p, 'port');
+	s.port = isNumeric(ps) ? int(ps) : -1;
+	return s;
+}
+
+function validateCommonTlsDial(s) {
+	if (s.tls_min_version != '' && !inArray(['1.0', '1.1', '1.2', '1.3'], s.tls_min_version))
+		return tr('TLS 最低版本只能是 1.0 / 1.1 / 1.2 / 1.3', 'TLS minimum version must be 1.0 / 1.1 / 1.2 / 1.3');
+	if (s.tls_max_version != '' && !inArray(['1.0', '1.1', '1.2', '1.3'], s.tls_max_version))
+		return tr('TLS 最高版本只能是 1.0 / 1.1 / 1.2 / 1.3', 'TLS maximum version must be 1.0 / 1.1 / 1.2 / 1.3');
+
+	if (s.initial_packet_size != '' && !isNumeric(s.initial_packet_size))
+		return tr('initial_packet_size 必须是数字', 'initial_packet_size must be a number');
+	if (s.max_concurrent_streams != '' && !isNumeric(s.max_concurrent_streams))
+		return tr('max_concurrent_streams 必须是数字', 'max_concurrent_streams must be a number');
+	if (s.idle_timeout != '' && !validDuration(s.idle_timeout))
+		return tr('idle_timeout 格式不正确（如 30s）', 'invalid idle_timeout format (e.g. 30s)');
+	if (s.keep_alive_period != '' && !validDuration(s.keep_alive_period))
+		return tr('keep_alive_period 格式不正确（如 30s）', 'invalid keep_alive_period format (e.g. 30s)');
+	if (s.connect_timeout != '' && !validDuration(s.connect_timeout))
+		return tr('connect_timeout 格式不正确（如 5s）', 'invalid connect_timeout format (e.g. 5s)');
+	if (s.tls_handshake_timeout != '' && !validDuration(s.tls_handshake_timeout))
+		return tr('TLS 握手超时格式不正确（如 15s）', 'invalid TLS handshake timeout format (e.g. 15s)');
+	if (s.tcp_keep_alive != '' && !validDuration(s.tcp_keep_alive))
+		return tr('tcp_keep_alive 格式不正确', 'invalid tcp_keep_alive format');
+	if (s.tcp_keep_alive_interval != '' && !validDuration(s.tcp_keep_alive_interval))
+		return tr('tcp_keep_alive_interval 格式不正确', 'invalid tcp_keep_alive_interval format');
+	if (s.routing_mark != '' && !match(s.routing_mark, /^([0-9]+|0x[0-9a-fA-F]+)$/))
+		return tr('routing_mark 必须是数字或 0x 十六进制', 'routing_mark must be a number or 0x hex');
+	return '';
+}
+
+function validateHysteria2(s) {
+	if (s.password == '')
+		return tr('Hysteria2 需要填写密码', 'Hysteria2 requires a password');
+
+	if (s.obfs_type != '' && !inArray(['salamander', 'gecko'], s.obfs_type))
+		return tr('不支持的混淆类型（可选 salamander 或 gecko）', 'Unsupported obfuscation type (use salamander or gecko)');
+	if (s.obfs_type != '' && s.obfs_password == '')
+		return tr('使用混淆时需要填写混淆密码', 'Obfuscation password is required when obfuscation is enabled');
+	if (s.obfs_type == 'gecko') {
+		if (s.obfs_min_packet_size != '' && !isNumeric(s.obfs_min_packet_size))
+			return tr('Gecko 最小数据包大小必须是数字', 'Gecko min_packet_size must be a number');
+		if (s.obfs_max_packet_size != '' && !isNumeric(s.obfs_max_packet_size))
+			return tr('Gecko 最大数据包大小必须是数字', 'Gecko max_packet_size must be a number');
+	}
+
+	if (s.network != '' && !inArray(['tcp', 'udp'], s.network))
+		return tr('network 只能为 tcp 或 udp', 'network must be tcp or udp');
+	if (s.bbr_profile != '' && !inArray(['conservative', 'standard', 'aggressive'], s.bbr_profile))
+		return tr('不支持的 BBR 配置', 'Unsupported BBR profile');
+	if (s.up_mbps != '' && !isNumeric(s.up_mbps))
+		return tr('up_mbps 必须是数字', 'up_mbps must be a number');
+	if (s.down_mbps != '' && !isNumeric(s.down_mbps))
+		return tr('down_mbps 必须是数字', 'down_mbps must be a number');
+
+	if (s.hop_interval != '' && !validDuration(s.hop_interval))
+		return tr('端口跳跃间隔格式不正确（如 30s）', 'invalid port hopping interval format (e.g. 30s)');
+	if (s.hop_interval_max != '' && !validDuration(s.hop_interval_max))
+		return tr('最大端口跳跃间隔格式不正确（如 60s）', 'invalid max port hopping interval format (e.g. 60s)');
+
+	let commonErr = validateCommonTlsDial(s);
+	if (commonErr != '')
+		return commonErr;
+
+	if (s.realm_enabled) {
+		if (s.realm_server_url == '' || !match(s.realm_server_url, /^https?:\/\//))
+			return tr('Realm 需要填写 http(s) 的 server_url', 'Realm requires an http(s) server_url');
+		if (s.realm_realm_id == '')
+			return tr('Realm 需要填写 realm_id', 'Realm requires realm_id');
+		if (length(splitList(s.realm_stun_servers)) == 0)
+			return tr('Realm 需要填写 STUN 服务器', 'Realm requires STUN servers');
+		if (s.realm_ip_version != '' && !inArray(['4', '6'], s.realm_ip_version))
+			return tr('Realm ip_version 只能为 4 或 6', 'Realm ip_version must be 4 or 6');
+		if (s.realm_ip_version == '6' && s.realm_port_mapping_enabled)
+			return tr('Realm ip_version=6 时不能启用端口映射', 'Realm port mapping cannot be enabled with ip_version=6');
+		if (s.realm_port_mapping_timeout != '' && !validDuration(s.realm_port_mapping_timeout))
+			return tr('Realm 端口映射 timeout 格式不正确', 'invalid Realm port mapping timeout format');
+		if (s.realm_port_mapping_lifetime != '' && !validDuration(s.realm_port_mapping_lifetime))
+			return tr('Realm 端口映射 lifetime 格式不正确', 'invalid Realm port mapping lifetime format');
+		return '';
+	}
+
+	if (s.server == '' || !match(s.server, /^[A-Za-z0-9_.:-]+$/))
+		return tr('服务器地址格式不正确', 'Invalid server address');
+
+	let pr = parsePortRanges(s.server_ports);
+	if (length(pr) > 0) {
+		for (let i = 0; i < length(pr); i++) {
+			let m = match(pr[i], /^([0-9]+):([0-9]+)$/);
+			if (!m)
+				return tr('端口跳跃范围格式应为 起始:结束（如 20000:30000）', 'Port range must be start:end (e.g. 20000:30000)');
+			let a = int(m[1]), b = int(m[2]);
+			if (a < 1 || a > 65535 || b < 1 || b > 65535 || a > b)
+				return tr('端口跳跃范围超出有效端口或起始大于结束', 'Port range is out of bounds or start is greater than end');
+		}
+	} else if (s.port < 1 || s.port > 65535) {
+		return tr('端口必须是 1-65535', 'Port must be between 1 and 65535');
+	}
+
+	return '';
+}
+
+function validateVless(s) {
+	if (s.uuid == '' || !match(s.uuid, /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/))
+		return tr('VLESS 需要填写有效的 UUID', 'VLESS requires a valid UUID');
+	if (s.flow != '' && s.flow != 'xtls-rprx-vision')
+		return tr('VLESS flow 仅支持 xtls-rprx-vision 或留空', 'VLESS flow only supports xtls-rprx-vision or empty');
+
+	if (toBool(s.tls_reality_enabled)) {
+		if (s.transport_type != '' && s.transport_type != 'tcp')
+			return tr('Reality 仅支持 TCP 传输', 'Reality only supports TCP transport');
+		if (s.sni == '')
+			return tr('Reality 需要填写伪装域名（SNI）', 'Reality requires a disguise domain (SNI)');
+		if (s.tls_reality_public_key == '' || !match(s.tls_reality_public_key, /^[A-Za-z0-9_-]{43}=?$/))
+			return tr('Reality public_key (pbk) 应为 43 位 base64url 字符串', 'Reality public_key (pbk) must be a 43-character base64url string');
+		if (s.tls_reality_short_id != '') {
+			if (!match(s.tls_reality_short_id, /^[0-9a-fA-F]+$/))
+				return tr('Reality short_id 必须是十六进制', 'Reality short_id must be hexadecimal');
+			if (length(s.tls_reality_short_id) > 16 || length(s.tls_reality_short_id) % 2 != 0)
+				return tr('Reality short_id 长度必须为偶数且不超过 16 位', 'Reality short_id must have even length and at most 16 characters');
+		}
+	}
+
+	let commonErr = validateCommonTlsDial(s);
+	if (commonErr != '')
+		return commonErr;
+	return '';
+}
+
+function validateTransport(s) {
+	let t = s.transport_type ?? '';
+	if (t == '' || t == 'tcp')
+		return '';
+	if (!inArray(['ws', 'grpc', 'httpupgrade'], t))
+		return tr('不支持的传输方式（仅支持 tcp / ws / grpc / httpupgrade）', 'Unsupported transport (tcp / ws / grpc / httpupgrade only)');
+	if (s.transport_host != '' && (length(s.transport_host) > 255 || match(s.transport_host, /[ \t\r\n<>"']/)))
+		return tr('传输 Host 格式不正确', 'Invalid transport Host');
+	return '';
+}
+
+function validateTrojan(s) {
+	if (s.password == '')
+		return tr('Trojan 需要填写密码', 'Trojan requires a password');
+	let commonErr = validateCommonTlsDial(s);
+	if (commonErr != '')
+		return commonErr;
+	return '';
+}
+
+function validateShadowsocks(s) {
+	if (s.password == '')
+		return tr('Shadowsocks 需要填写密码', 'Shadowsocks requires a password');
+	if (!inArray(SS_METHODS, s.method))
+		return tr('不支持的 Shadowsocks 加密方式', 'Unsupported Shadowsocks method');
+	return '';
+}
+
+function validateVmess(s) {
+	if (s.uuid == '' || !match(s.uuid, /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/))
+		return tr('VMess 需要填写有效的 UUID', 'VMess requires a valid UUID');
+	if (!inArray(['auto', 'aes-128-gcm', 'chacha20-poly1305', 'none', 'zero'], s.vmess_security))
+		return tr('不支持的 VMess 加密方式', 'Unsupported VMess security');
+	if (!isNumeric(s.vmess_alter_id) || int(s.vmess_alter_id) > 65535)
+		return tr('VMess alter_id 必须是 0-65535 的数字', 'VMess alter_id must be a number between 0 and 65535');
+	let commonErr = validateCommonTlsDial(s);
+	if (commonErr != '')
+		return commonErr;
+	return '';
+}
+
+function validateServer(s) {
+	if (s.name == '' || length(s.name) > 64)
+		return tr('名称不能为空且不超过 64 个字符', 'Name is required and must not exceed 64 characters');
+
+	if (s.type == 'hysteria2')
+		return validateHysteria2(s);
+
+	if (s.server == '' || !match(s.server, /^[A-Za-z0-9_.:-]+$/))
+		return tr('服务器地址格式不正确', 'Invalid server address');
+	if (s.port < 1 || s.port > 65535)
+		return tr('端口必须是 1-65535', 'Port must be between 1 and 65535');
+
+	let trErr = validateTransport(s);
+	if (trErr != '')
+		return trErr;
+
+	if (s.type == 'vless')
+		return validateVless(s);
+	if (s.type == 'trojan')
+		return validateTrojan(s);
+	if (s.type == 'shadowsocks')
+		return validateShadowsocks(s);
+	if (s.type == 'vmess')
+		return validateVmess(s);
+	return tr('不支持的节点类型', 'Unsupported node type');
+}
+
+function applyTlsCommon(tls, s) {
+	if (toBool(s.tls_disable_sni))
+		tls.disable_sni = true;
+	if (s.sni != '')
+		tls.server_name = s.sni;
+	if (toBool(s.insecure))
+		tls.insecure = true;
+	if (s.tls_alpn != '')
+		tls.alpn = splitList(s.tls_alpn);
+	if (s.tls_min_version != '')
+		tls.min_version = s.tls_min_version;
+	if (s.tls_max_version != '')
+		tls.max_version = s.tls_max_version;
+	if (s.tls_cipher_suites != '')
+		tls.cipher_suites = splitList(s.tls_cipher_suites);
+	if (s.tls_curve_preferences != '')
+		tls.curve_preferences = splitList(s.tls_curve_preferences);
+	if (s.tls_certificate_public_key_sha256 != '')
+		tls.certificate_public_key_sha256 = splitList(s.tls_certificate_public_key_sha256);
+	if (s.tls_client_certificate_path != '')
+		tls.client_certificate_path = s.tls_client_certificate_path;
+	if (s.tls_client_key_path != '')
+		tls.client_key_path = s.tls_client_key_path;
+	if (s.tls_handshake_timeout != '')
+		tls.handshake_timeout = s.tls_handshake_timeout;
+	if (toBool(s.tls_ech_enabled)) {
+		let ech = { enabled: true };
+		if (s.tls_ech_config_path != '')
+			ech.config_path = s.tls_ech_config_path;
+		if (s.tls_ech_query_server_name != '')
+			ech.query_server_name = s.tls_ech_query_server_name;
+		tls.ech = ech;
+	}
+}
+
+function applyDialFields(ob, s) {
+	if (s.detour != '')
+		ob.detour = s.detour;
+	if (s.bind_interface != '')
+		ob.bind_interface = s.bind_interface;
+	if (s.inet4_bind_address != '')
+		ob.inet4_bind_address = s.inet4_bind_address;
+	if (s.inet6_bind_address != '')
+		ob.inet6_bind_address = s.inet6_bind_address;
+	if (toBool(s.bind_address_no_port))
+		ob.bind_address_no_port = true;
+	if (s.routing_mark != '')
+		ob.routing_mark = isNumeric(s.routing_mark) ? int(s.routing_mark) : s.routing_mark;
+	if (toBool(s.reuse_addr))
+		ob.reuse_addr = true;
+	if (s.netns != '')
+		ob.netns = s.netns;
+	if (s.connect_timeout != '')
+		ob.connect_timeout = s.connect_timeout;
+	if (toBool(s.tcp_fast_open))
+		ob.tcp_fast_open = true;
+	if (toBool(s.tcp_multi_path))
+		ob.tcp_multi_path = true;
+	if (toBool(s.disable_tcp_keep_alive))
+		ob.disable_tcp_keep_alive = true;
+	if (s.tcp_keep_alive != '')
+		ob.tcp_keep_alive = s.tcp_keep_alive;
+	if (s.tcp_keep_alive_interval != '')
+		ob.tcp_keep_alive_interval = s.tcp_keep_alive_interval;
+	if (toBool(s.udp_fragment))
+		ob.udp_fragment = true;
+	if (s.domain_resolver != '')
+		ob.domain_resolver = s.domain_resolver;
+}
+
+function applyTransport(ob, s) {
+	let t = s.transport_type ?? '';
+	if (t == '' || t == 'tcp')
+		return;
+	if (t == 'ws' || t == 'httpupgrade') {
+		let tr = { type: t, path: (s.transport_path != '' ? s.transport_path : '/') };
+		if (s.transport_host != '')
+			tr.headers = { Host: s.transport_host };
+		ob.transport = tr;
+	} else if (t == 'grpc') {
+		let tr = { type: 'grpc' };
+		if (s.transport_service_name != '')
+			tr.service_name = s.transport_service_name;
+		ob.transport = tr;
+	}
+}
+
+function buildOutbound(s) {
+	let ob = {
+		type: s.type,
+		tag: 'main-out'
+	};
+
+	if (s.type == 'hysteria2') {
+		if (toBool(s.realm_enabled)) {
+			let rl = {
+				server_url: s.realm_server_url,
+				realm_id: s.realm_realm_id,
+				stun_servers: splitList(s.realm_stun_servers)
+			};
+			if (s.realm_token != '')
+				rl.token = s.realm_token;
+			if (s.realm_ip_version != '')
+				rl.ip_version = int(s.realm_ip_version);
+			if (toBool(s.realm_port_mapping_enabled)) {
+				let pm = { enabled: true };
+				if (s.realm_port_mapping_timeout != '')
+					pm.timeout = s.realm_port_mapping_timeout;
+				if (s.realm_port_mapping_lifetime != '')
+					pm.lifetime = s.realm_port_mapping_lifetime;
+				rl.port_mapping = pm;
+			}
+			if (s.realm_http_client != '')
+				rl.http_client = s.realm_http_client;
+			ob.realm = rl;
+		} else {
+			ob.server = s.server;
+			let pr = parsePortRanges(s.server_ports);
+			if (length(pr) > 0)
+				ob.server_ports = pr;
+			else
+				ob.server_port = int(s.port);
+		}
+
+		if (s.hop_interval != '')
+			ob.hop_interval = s.hop_interval;
+		if (s.hop_interval_max != '')
+			ob.hop_interval_max = s.hop_interval_max;
+		if (s.up_mbps != '')
+			ob.up_mbps = int(s.up_mbps);
+		if (s.down_mbps != '')
+			ob.down_mbps = int(s.down_mbps);
+		ob.password = s.password;
+
+		if (s.obfs_type != '') {
+			let obfs = { type: s.obfs_type, password: s.obfs_password };
+			if (s.obfs_type == 'gecko') {
+				if (s.obfs_min_packet_size != '')
+					obfs.min_packet_size = int(s.obfs_min_packet_size);
+				if (s.obfs_max_packet_size != '')
+					obfs.max_packet_size = int(s.obfs_max_packet_size);
+			}
+			ob.obfs = obfs;
+		}
+		if (s.network != '')
+			ob.network = s.network;
+
+		let tls = { enabled: true };
+		applyTlsCommon(tls, s);
+		ob.tls = tls;
+
+		if (s.initial_packet_size != '')
+			ob.initial_packet_size = int(s.initial_packet_size);
+		if (toBool(s.disable_path_mtu_discovery))
+			ob.disable_path_mtu_discovery = true;
+		if (s.idle_timeout != '')
+			ob.idle_timeout = s.idle_timeout;
+		if (s.keep_alive_period != '')
+			ob.keep_alive_period = s.keep_alive_period;
+		if (s.stream_receive_window != '')
+			ob.stream_receive_window = s.stream_receive_window;
+		if (s.connection_receive_window != '')
+			ob.connection_receive_window = s.connection_receive_window;
+		if (s.max_concurrent_streams != '')
+			ob.max_concurrent_streams = int(s.max_concurrent_streams);
+
+		if (s.bbr_profile != '')
+			ob.bbr_profile = s.bbr_profile;
+		if (toBool(s.brutal_debug))
+			ob.brutal_debug = true;
+		if (toBool(s.disable_chrome_parrot))
+			ob.disable_chrome_parrot = true;
+
+		applyDialFields(ob, s);
+		return ob;
+	}
+
+	ob.server = s.server;
+	ob.server_port = int(s.port);
+
+	if (s.type == 'vless') {
+		ob.uuid = s.uuid;
+		if (s.flow != '')
+			ob.flow = s.flow;
+		let tls = { enabled: true };
+		applyTlsCommon(tls, s);
+		if (toBool(s.tls_reality_enabled)) {
+			let fingerprint = (s.tls_utls_fingerprint != '') ? s.tls_utls_fingerprint : 'chrome';
+			tls.utls = { enabled: true, fingerprint: fingerprint };
+			let reality = {
+				enabled: true,
+				public_key: s.tls_reality_public_key
+			};
+			if (s.tls_reality_short_id != '')
+				reality.short_id = s.tls_reality_short_id;
+			tls.reality = reality;
+		} else if (s.tls_utls_fingerprint != '') {
+			tls.utls = { enabled: true, fingerprint: s.tls_utls_fingerprint };
+		}
+		ob.tls = tls;
+		applyTransport(ob, s);
+	}
+	else if (s.type == 'shadowsocks') {
+		ob.method = s.method;
+		ob.password = s.password;
+	}
+	else if (s.type == 'trojan') {
+		ob.password = s.password;
+		let tls = { enabled: true };
+		applyTlsCommon(tls, s);
+		if (s.tls_utls_fingerprint != '')
+			tls.utls = { enabled: true, fingerprint: s.tls_utls_fingerprint };
+		ob.tls = tls;
+		applyTransport(ob, s);
+	}
+	else if (s.type == 'vmess') {
+		ob.uuid = s.uuid;
+		ob.security = (s.vmess_security != '' ? s.vmess_security : 'auto');
+		ob.alter_id = (isNumeric(s.vmess_alter_id) ? int(s.vmess_alter_id) : 0);
+		if (toBool(s.tls)) {
+			let tls = { enabled: true };
+			applyTlsCommon(tls, s);
+			if (s.tls_utls_fingerprint != '')
+				tls.utls = { enabled: true, fingerprint: s.tls_utls_fingerprint };
+			ob.tls = tls;
+		}
+		applyTransport(ob, s);
+	}
+
+	applyDialFields(ob, s);
+	return ob;
+}
+
+function isIPv4Literal(s) {
+	let parts = split(s, '.');
+	if (length(parts) != 4)
+		return false;
+	for (let i = 0; i < 4; i++) {
+		if (!isNumeric(parts[i]) || int(parts[i]) > 255)
+			return false;
+	}
+	return true;
+}
+
+function serverExcludeCidr(server) {
+	if (server == '')
+		return '';
+	if (isIPv4Literal(server))
+		return server + '/32';
+	if (index(server, ':') >= 0 && match(server, /^[0-9a-fA-F:.]+$/))
+		return server + '/128';
+	return '';
+}
+
+function updateRouteExclude(raw, oldServer, newServer) {
+	let inbounds = raw.inbounds;
+	if (type(inbounds) != 'array')
+		return;
+	let oldCidr = serverExcludeCidr(oldServer ?? '');
+	let newCidr = serverExcludeCidr(newServer ?? '');
+	for (let i = 0; i < length(inbounds); i++) {
+		let ib = inbounds[i];
+		if (!ib || ib.type != 'tun' || type(ib.route_exclude_address) != 'array')
+			continue;
+		let list = ib.route_exclude_address;
+		let out = [];
+		for (let j = 0; j < length(list); j++) {
+			let entry = list[j];
+			if (oldCidr != '' && oldCidr != newCidr && (entry == oldCidr || entry == oldServer))
+				continue;
+			push(out, entry);
+		}
+		if (newCidr != '' && !inArray(out, newCidr))
+			push(out, newCidr);
+		ib.route_exclude_address = out;
+	}
+}
+
+function validRuleSetDuration(v) {
+	return match(v, /^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h|d))+$/);
+}
+
+function ruleSetRefCountInRules(rules, tag) {
+	let count = 0;
+	if (type(rules) != 'array')
+		return 0;
+	for (let i = 0; i < length(rules); i++) {
+		let rule = rules[i];
+		if (!rule || type(rule) != 'object')
+			continue;
+		let rs = rule.rule_set;
+		if (type(rs) == 'string') {
+			if (rs == tag)
+				count++;
+		} else if (type(rs) == 'array') {
+			for (let j = 0; j < length(rs); j++)
+				if (rs[j] == tag)
+					count++;
+		}
+	}
+	return count;
+}
+
+function ruleSetReferenceCount(raw, tag) {
+	if (!raw || type(raw) != 'object' || tag == '')
+		return 0;
+	let routeRules = (raw.route && type(raw.route) == 'object') ? raw.route.rules : null;
+	let dnsRules = (raw.dns && type(raw.dns) == 'object') ? raw.dns.rules : null;
+	return ruleSetRefCountInRules(routeRules, tag) + ruleSetRefCountInRules(dnsRules, tag);
+}
+
+function ruleSetReferences(raw, tag) {
+	let out = [];
+	if (!raw || type(raw) != 'object' || tag == '')
+		return out;
+	let lists = [
+		{ prefix: 'route.rules', rules: (raw.route && type(raw.route) == 'object') ? raw.route.rules : null },
+		{ prefix: 'dns.rules', rules: (raw.dns && type(raw.dns) == 'object') ? raw.dns.rules : null }
+	];
+	for (let l = 0; l < length(lists); l++) {
+		let rules = lists[l].rules;
+		if (type(rules) != 'array')
+			continue;
+		for (let i = 0; i < length(rules); i++) {
+			let rule = rules[i];
+			if (!rule || type(rule) != 'object')
+				continue;
+			let rs = rule.rule_set;
+			let found = false;
+			if (type(rs) == 'string' && rs == tag)
+				found = true;
+			else if (type(rs) == 'array')
+				for (let j = 0; j < length(rs); j++)
+					if (rs[j] == tag)
+						found = true;
+			if (found)
+				push(out, lists[l].prefix + '[' + i + ']');
+		}
+	}
+	return out;
+}
+
+function outboundTags(raw) {
+	let out = [];
+	if (raw && type(raw.outbounds) == 'array')
+		for (let i = 0; i < length(raw.outbounds); i++)
+			if (raw.outbounds[i] && raw.outbounds[i].tag)
+				push(out, raw.outbounds[i].tag);
+	return out;
+}
+
+function dnsServerTags(raw) {
+	let out = [];
+	if (raw && raw.dns && type(raw.dns) == 'object' && type(raw.dns.servers) == 'array')
+		for (let i = 0; i < length(raw.dns.servers); i++)
+			if (raw.dns.servers[i] && raw.dns.servers[i].tag)
+				push(out, raw.dns.servers[i].tag);
+	return out;
+}
+
+function replaceRuleSetInRules(rules, oldTag, newTag) {
+	if (type(rules) != 'array')
+		return;
+	for (let i = 0; i < length(rules); i++) {
+		let rule = rules[i];
+		if (!rule || type(rule) != 'object')
+			continue;
+		let rs = rule.rule_set;
+		if (type(rs) == 'string' && rs == oldTag)
+			rule.rule_set = newTag;
+		else if (type(rs) == 'array') {
+			for (let j = 0; j < length(rs); j++)
+				if (rs[j] == oldTag)
+					rs[j] = newTag;
+		}
+	}
+}
+
+function renameRuleSetReferences(raw, oldTag, newTag) {
+	if (raw.route && type(raw.route) == 'object')
+		replaceRuleSetInRules(raw.route.rules, oldTag, newTag);
+	if (raw.dns && type(raw.dns) == 'object')
+		replaceRuleSetInRules(raw.dns.rules, oldTag, newTag);
+}
+
+function writeRawConfig(raw) {
+	if (!writefile(RAW_NEW, sprintf('%J\n', raw)))
+		return { ok: false, error: tr('无法写入临时配置', 'Cannot write temporary config') };
+	chmod(RAW_NEW, 384);
+	let chk = run(PROG + ' check -c ' + RAW_NEW);
+	if (chk.code != 0) {
+		unlink(RAW_NEW);
+		return { ok: false, error: tr('sing-box check 失败: ', 'sing-box check failed: ') + trim(chk.out) };
+	}
+	let old = readfile(RAW_FILE);
+	if (old != null) {
+		if (writefile(RAW_BAK, old))
+			chmod(RAW_BAK, 384);
+	}
+	if (!rename(RAW_NEW, RAW_FILE)) {
+		unlink(RAW_NEW);
+		return { ok: false, error: tr('无法替换 raw.json', 'Cannot replace raw.json') };
+	}
+	chmod(RAW_FILE, 384);
+	return { ok: true };
+}
+
+function applyServerToRaw(s) {
+	let rawStr = readfile(RAW_FILE);
+	if (rawStr == null)
+		return { ok: false, error: tr('找不到 ', 'Cannot find ') + RAW_FILE };
+
+	let raw;
+	try {
+		raw = json(rawStr);
+	} catch (e) {
+		return { ok: false, error: tr('raw.json 解析失败: ', 'Failed to parse raw.json: ') + e };
+	}
+
+	let outbounds = raw.outbounds || [];
+	let ob = buildOutbound(s);
+	let oldServer = '';
+	let replaced = false;
+	for (let i = 0; i < length(outbounds); i++) {
+		if (outbounds[i] && outbounds[i].tag == 'main-out') {
+			oldServer = outbounds[i].server || '';
+			outbounds[i] = ob;
+			replaced = true;
+			break;
+		}
+	}
+	if (!replaced)
+		push(outbounds, ob);
+	raw.outbounds = outbounds;
+	updateRouteExclude(raw, oldServer, ob.server ?? '');
+
+	if (!writefile(RAW_NEW, sprintf('%J\n', raw)))
+		return { ok: false, error: tr('无法写入临时配置', 'Cannot write temporary config') };
+	chmod(RAW_NEW, 384);
+
+	let chk = run(PROG + ' check -c ' + RAW_NEW);
+	if (chk.code != 0) {
+		unlink(RAW_NEW);
+		return { ok: false, error: tr('sing-box check 失败: ', 'sing-box check failed: ') + trim(chk.out) };
+	}
+
+	writefile(RAW_BAK, rawStr);
+	chmod(RAW_BAK, 384);
+
+	if (!rename(RAW_NEW, RAW_FILE)) {
+		unlink(RAW_NEW);
+		return { ok: false, error: tr('无法替换 raw.json', 'Cannot replace raw.json') };
+	}
+	chmod(RAW_FILE, 384);
+	return { ok: true };
+}
+
+function setDnsProxy() {
+	run("uci -q delete dhcp.@dnsmasq[0].server; uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5333'; uci set dhcp.@dnsmasq[0].noresolv='1'; uci set dhcp.@dnsmasq[0].cachesize='0'; uci commit dhcp; /etc/init.d/dnsmasq restart");
+}
+
+function setDnsDirect() {
+	run("uci -q delete dhcp.@dnsmasq[0].server; uci add_list dhcp.@dnsmasq[0].server='223.5.5.5'; uci add_list dhcp.@dnsmasq[0].server='119.29.29.29'; uci set dhcp.@dnsmasq[0].noresolv='1'; uci set dhcp.@dnsmasq[0].cachesize='0'; uci commit dhcp; /etc/init.d/dnsmasq restart");
+}
+
+function waitRunning() {
+	for (let i = 0; i < 8; i++) {
+		if (isRunning())
+			return true;
+		run('sleep 1');
+	}
+	return isRunning();
+}
+
+function stopAndWait() {
+	if (isRunning() || tunUp())
+		run(SERVICE + ' stop');
+	for (let i = 0; i < 12; i++) {
+		if (!isRunning() && !tunUp())
+			break;
+		run('sleep 1');
+	}
+	run('sleep 1');
+}
+
+function restartService() {
+	stopAndWait();
+	run(SERVICE + ' start');
+	return waitRunning();
+}
+
+function restartWithRollback(snap, wasRunning) {
+	if (!wasRunning)
+		return { ok: true, restarted: false };
+	if (restartService())
+		return { ok: true, restarted: true };
+	restoreConfigSnapshot(snap);
+	restartService();
+	return { ok: false, error: tr('服务重启失败，已回滚到之前的配置', 'Service failed to restart; rolled back to previous config') };
+}
+
+function actionState() {
+	let data = loadStore();
+	let v = run(PROG + ' version -n');
+	let rule_sets = [];
+	let raw = readJson(RAW_FILE);
+	if (raw && raw.route && type(raw.route) == 'object' && type(raw.route.rule_set) == 'array') {
+		for (let i = 0; i < length(raw.route.rule_set); i++) {
+			let e = raw.route.rule_set[i];
+			if (!e || type(e) != 'object')
+				continue;
+			let copy = {};
+			for (let k, val in e)
+				copy[k] = val;
+			let refs = ruleSetReferences(raw, e.tag || '');
+			copy.referenced = (length(refs) > 0);
+			copy.references = refs;
+			push(rule_sets, copy);
+		}
+	}
+	let route_rules = [];
+	let dns_rules = [];
+	let route_final = '';
+	let dns_final = '';
+	if (raw && raw.route && type(raw.route) == 'object') {
+		if (type(raw.route.rules) == 'array')
+			route_rules = raw.route.rules;
+		if (raw.route.final != null)
+			route_final = sprintf('%s', raw.route.final);
+	}
+	if (raw && raw.dns && type(raw.dns) == 'object') {
+		if (type(raw.dns.rules) == 'array')
+			dns_rules = raw.dns.rules;
+		if (raw.dns.final != null)
+			dns_final = sprintf('%s', raw.dns.final);
+	}
+	return {
+		ok: true,
+		running: isRunning(),
+		enabled: isEnabled(),
+		tun: tunUp(),
+		active: data.active || '',
+		servers: data.servers || [],
+		subscription: data.subscription || defaultSubscription(),
+		rule_sets: rule_sets,
+		route_rules: route_rules,
+		dns_rules: dns_rules,
+		route_final: route_final,
+		dns_final: dns_final,
+		outbounds: outboundTags(raw),
+		dns_servers: dnsServerTags(raw),
+		backups: {
+			raw: (run('test -f ' + shQuote(RAW_BAK)).code == 0),
+			store: (run('test -f ' + shQuote(STORE_BAK)).code == 0)
+		},
+		version: trim(v.out || '')
+	};
+}
+
+function actionSaveRuleSet(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	let originalTag = trim(sprintf('%s', p.original_tag ?? ''));
+	let tag = trim(sprintf('%s', p.tag ?? ''));
+	if (tag == '' || length(tag) > 64 || !match(tag, /^[A-Za-z0-9_.-]+$/))
+		return { ok: false, error: tr('规则集标签不能为空，且只能包含字母、数字、_、.、-', 'Rule set tag is required and may only contain letters, digits, _, . and -') };
+	let rtype = trim(sprintf('%s', p.type ?? 'remote'));
+	if (rtype == '')
+		rtype = 'remote';
+	if (!inArray(['remote', 'local'], rtype))
+		return { ok: false, error: tr('规则集类型仅支持 remote 或 local', 'Rule set type must be remote or local') };
+	let format = trim(sprintf('%s', p.format ?? 'binary'));
+	if (format == '')
+		format = 'binary';
+	if (!inArray(['binary', 'source'], format))
+		return { ok: false, error: tr('规则集格式仅支持 binary 或 source', 'Rule set format must be binary or source') };
+
+	let entry = { type: rtype, tag: tag, format: format };
+	if (rtype == 'remote') {
+		let url = trim(sprintf('%s', p.url ?? ''));
+		if (url == '' || length(url) > 4096 || !match(url, /^https?:\/\/.+$/) || match(url, /[ \t\r\n]/))
+			return { ok: false, error: tr('remote 规则集需要填写有效的 http(s) URL', 'Remote rule set requires a valid http(s) URL') };
+		entry.url = url;
+		let iv = trim(sprintf('%s', p.update_interval ?? ''));
+		if (iv != '') {
+			if (!validRuleSetDuration(iv))
+				return { ok: false, error: tr('更新间隔格式不正确（如 12h、7d）', 'Invalid update interval format (e.g. 12h, 7d)') };
+			entry.update_interval = iv;
+		}
+		let hc = trim(sprintf('%s', p.http_client ?? ''));
+		if (hc != '') {
+			if (!match(hc, /^[A-Za-z0-9_.-]+$/))
+				return { ok: false, error: tr('HTTP 客户端标签格式不正确', 'Invalid HTTP client tag') };
+			entry.http_client = hc;
+		}
+	} else {
+		let path = trim(sprintf('%s', p.path ?? ''));
+		if (path == '' || length(path) > 1024 || match(path, /[ \t\r\n]/))
+			return { ok: false, error: tr('local 规则集需要填写有效的文件路径', 'Local rule set requires a valid file path') };
+		entry.path = path;
+	}
+
+	let raw = readJson(RAW_FILE);
+	if (!raw || type(raw) != 'object')
+		return { ok: false, error: tr('raw.json 解析失败', 'Failed to parse raw.json') };
+	if (!raw.route || type(raw.route) != 'object')
+		raw.route = {};
+	if (type(raw.route.rule_set) != 'array')
+		raw.route.rule_set = [];
+	let sets = raw.route.rule_set;
+	let idx = -1;
+	if (originalTag != '') {
+		for (let i = 0; i < length(sets); i++) {
+			if (sets[i] && sets[i].tag == originalTag) {
+				idx = i;
+				break;
+			}
+		}
+		if (idx < 0)
+			return { ok: false, error: tr('要编辑的规则集不存在', 'Rule set to edit does not exist') };
+	}
+	for (let i = 0; i < length(sets); i++) {
+		if (i != idx && sets[i] && sets[i].tag == tag)
+			return { ok: false, error: tr('规则集标签已存在', 'Rule set tag already exists') };
+	}
+	let snap = snapshotConfig();
+	let wasRunning = isRunning();
+	if (idx >= 0) {
+		let oldTag = sets[idx].tag || originalTag;
+		sets[idx] = entry;
+		if (oldTag != tag)
+			renameRuleSetReferences(raw, oldTag, tag);
+	} else {
+		push(sets, entry);
+	}
+	let w = writeRawConfig(raw);
+	if (!w.ok)
+		return w;
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, tag: tag, restarted: rr.restarted };
+}
+
+function actionDeleteRuleSet(tag) {
+	tag = trim(sprintf('%s', tag ?? ''));
+	let raw = readJson(RAW_FILE);
+	if (!raw || type(raw) != 'object')
+		return { ok: false, error: tr('raw.json 解析失败', 'Failed to parse raw.json') };
+	if (!raw.route || type(raw.route) != 'object' || type(raw.route.rule_set) != 'array')
+		return { ok: false, error: tr('规则集列表不存在', 'Rule set list does not exist') };
+	let sets = raw.route.rule_set;
+	let idx = -1;
+	for (let i = 0; i < length(sets); i++) {
+		if (sets[i] && sets[i].tag == tag) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx < 0)
+		return { ok: false, error: tr('规则集不存在', 'Rule set does not exist') };
+	if (ruleSetReferenceCount(raw, tag) > 0)
+		return { ok: false, error: tr('该规则集仍被路由或 DNS 规则引用，无法删除', 'Rule set is still referenced by route or DNS rules and cannot be deleted') };
+	let left = [];
+	for (let i = 0; i < length(sets); i++)
+		if (i != idx)
+			push(left, sets[i]);
+	let snap = snapshotConfig();
+	let wasRunning = isRunning();
+	raw.route.rule_set = left;
+	let w = writeRawConfig(raw);
+	if (!w.ok)
+		return w;
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, tag: tag, restarted: rr.restarted };
+}
+
+function actionSave(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+
+	let data = loadStore();
+	let existing = null;
+	let idx = -1;
+	if (p.id != null && p.id != '') {
+		for (let i = 0; i < length(data.servers); i++) {
+			if (data.servers[i].id == p.id) {
+				existing = data.servers[i];
+				idx = i;
+				break;
+			}
+		}
+	}
+
+	let s = blankServer();
+	if (existing)
+		s.id = existing.id;
+	normalizeServer(p, s);
+	if (existing && (p.source == null || p.source == ''))
+		s.source = existing.source || 'manual';
+	let err = validateServer(s);
+	if (err)
+		return { ok: false, error: err };
+
+	let isNew = (idx < 0);
+	if (isNew)
+		s.id = nextId(data);
+
+	let isActive = (!isNew && data.active == s.id);
+	let activate = toBool(p.activate) || isActive;
+
+	let snap = snapshotConfig();
+	let wasRunning = isRunning();
+	let oldServers = data.servers;
+	if (isNew)
+		push(data.servers, s);
+	else
+		data.servers[idx] = s;
+
+	if (activate) {
+		let r = applyServerToRaw(s);
+		if (!r.ok) {
+			data.servers = oldServers;
+			return r;
+		}
+		data.active = s.id;
+	}
+
+	saveStore(data);
+
+	let rr = restartWithRollback(snap, activate && wasRunning);
+	if (!rr.ok)
+		return rr;
+
+	return { ok: true, id: s.id, restarted: rr.restarted };
+}
+
+function actionActivate(id) {
+	let data = loadStore();
+	let s = findServer(data, id);
+	if (!s)
+		return { ok: false, error: tr('节点不存在', 'Node does not exist') };
+
+	let wasRunning = isRunning();
+	let snap = snapshotConfig();
+	let r = applyServerToRaw(s);
+	if (!r.ok)
+		return r;
+
+	data.active = id;
+	saveStore(data);
+
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+
+	return { ok: true, restarted: rr.restarted };
+}
+
+function actionDelete(id) {
+	let data = loadStore();
+	if (!findServer(data, id))
+		return { ok: false, error: tr('节点不存在', 'Node does not exist') };
+	if (length(data.servers) <= 1)
+		return { ok: false, error: tr('至少保留一个节点', 'At least one node must be kept') };
+
+	let left = [];
+	for (let i = 0; i < length(data.servers); i++)
+		if (data.servers[i].id != id)
+			push(left, data.servers[i]);
+
+	let wasActive = (data.active == id);
+	let wasRunning = isRunning();
+	let snap = snapshotConfig();
+	if (wasActive) {
+		let r = applyServerToRaw(left[0]);
+		if (!r.ok)
+			return r;
+		data.active = left[0].id;
+	}
+	data.servers = left;
+	saveStore(data);
+
+	let rr = restartWithRollback(snap, wasActive && wasRunning);
+	if (!rr.ok)
+		return rr;
+
+	return { ok: true, restarted: rr.restarted };
+}
+
+function hexVal(c) {
+	let i = index('0123456789abcdef', lc(c));
+	return (i < 0) ? 0 : i;
+}
+
+function pctDecode(s) {
+	let out = [];
+	let i = 0;
+	let n = length(s);
+	while (i < n) {
+		let c = substr(s, i, 1);
+		if (c == '%' && i + 2 < n) {
+			let h = substr(s, i + 1, 2);
+			if (match(h, /^[0-9A-Fa-f][0-9A-Fa-f]$/)) {
+				let v = hexVal(substr(h, 0, 1)) * 16 + hexVal(substr(h, 1, 1));
+				push(out, chr(v));
+				i += 3;
+				continue;
+			}
+		}
+		push(out, c);
+		i++;
+	}
+	return join('', out);
+}
+
+function parseHy2Uri(uri) {
+	uri = trim(sprintf('%s', uri ?? ''));
+	let m = match(uri, /^(hy2|hysteria2):\/\/(.+)$/i);
+	if (!m)
+		return { error: tr('链接格式错误：必须以 hy2:// 或 hysteria2:// 开头', 'Invalid link: must start with hy2:// or hysteria2://') };
+
+	let rest = m[2];
+	let frag = '';
+	let query = '';
+
+	let pos = index(rest, '#');
+	if (pos >= 0) {
+		frag = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+
+	pos = index(rest, '?');
+	if (pos >= 0) {
+		query = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+
+	pos = index(rest, '/');
+	if (pos >= 0)
+		rest = substr(rest, 0, pos);
+
+	let at = -1;
+	for (let i = 0; i < length(rest); i++)
+		if (substr(rest, i, 1) == '@')
+			at = i;
+	if (at <= 0)
+		return { error: tr('链接格式错误：缺少密码或服务器地址', 'Invalid link: missing password or server address') };
+
+	let password = pctDecode(substr(rest, 0, at));
+	let hostport = substr(rest, at + 1);
+	if (hostport == '')
+		return { error: tr('链接格式错误：缺少服务器地址', 'Invalid link: missing server address') };
+
+	let host = hostport;
+	let port = 443;
+
+	if (substr(hostport, 0, 1) == '[') {
+		let rb = index(hostport, ']');
+		if (rb < 0)
+			return { error: tr('链接格式错误：IPv6 地址缺少 ]', 'Invalid link: IPv6 address is missing ]') };
+		host = substr(hostport, 1, rb - 1);
+		let tail = substr(hostport, rb + 1);
+		if (substr(tail, 0, 1) == ':')
+			port = int(substr(tail, 1));
+	}
+	else {
+		let colons = 0;
+		let colon = -1;
+		for (let i = 0; i < length(hostport); i++) {
+			if (substr(hostport, i, 1) == ':') {
+				colons++;
+				colon = i;
+			}
+		}
+		if (colons == 1) {
+			host = substr(hostport, 0, colon);
+			port = int(substr(hostport, colon + 1));
+		}
+	}
+
+	let query_vals = { sni: '', peer: '', obfs: '', obfs_password: '', insecure: '', mport: '', alpn: '', pin: '' };
+	if (query != '') {
+		let parts = split(query, '&');
+		for (let i = 0; i < length(parts); i++) {
+			let part = parts[i];
+			if (part == '')
+				continue;
+			let eq = index(part, '=');
+			let k, v;
+			if (eq >= 0) {
+				k = pctDecode(substr(part, 0, eq));
+				v = pctDecode(replace(substr(part, eq + 1), '+', ' '));
+			} else {
+				k = pctDecode(part);
+				v = '1';
+			}
+			if (k == 'sni') query_vals.sni = v;
+			else if (k == 'peer') query_vals.peer = v;
+			else if (k == 'obfs') query_vals.obfs = v;
+			else if (k == 'obfs-password') query_vals.obfs_password = v;
+			else if (k == 'insecure') query_vals.insecure = v;
+			else if (k == 'mport') query_vals.mport = v;
+			else if (k == 'alpn') query_vals.alpn = v;
+			else if (k == 'pinSHA256' || k == 'pinsha256') query_vals.pin = v;
+		}
+	}
+
+	let sni = query_vals.sni;
+	if (sni == '')
+		sni = query_vals.peer;
+	let obfs = query_vals.obfs;
+	if (obfs != '' && obfs != 'salamander' && obfs != 'gecko')
+		return { error: tr('不支持的混淆类型，当前链接为: ', 'Unsupported obfuscation type in link: ') + obfs };
+
+	let name = (frag != '') ? trim(pctDecode(frag)) : host;
+	if (name == '')
+		name = host;
+
+	let s = blankServer();
+	s.name = name;
+	s.type = 'hysteria2';
+	s.server = host;
+	s.port = port;
+	s.password = password;
+	s.sni = sni;
+	s.insecure = toBool(query_vals.insecure);
+	s.obfs_type = obfs;
+	s.obfs_password = query_vals.obfs_password;
+	s.tls = true;
+	if (query_vals.mport != '')
+		s.server_ports = join(', ', parsePortRanges(query_vals.mport));
+	if (query_vals.alpn != '')
+		s.tls_alpn = query_vals.alpn;
+	if (query_vals.pin != '')
+		s.tls_certificate_public_key_sha256 = query_vals.pin;
+
+	let err = validateServer(s);
+	if (err)
+		return { error: err };
+
+	return { server: s };
+}
+
+function parseVlessUri(uri) {
+	uri = trim(sprintf('%s', uri ?? ''));
+	let m = match(uri, /^vless:\/\/(.+)$/i);
+	if (!m)
+		return { error: tr('链接格式错误：必须以 vless:// 开头', 'Invalid link: must start with vless://') };
+
+	let rest = m[1];
+	let frag = '';
+	let query = '';
+
+	let pos = index(rest, '#');
+	if (pos >= 0) {
+		frag = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+
+	pos = index(rest, '?');
+	if (pos >= 0) {
+		query = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+
+	pos = index(rest, '/');
+	if (pos >= 0)
+		rest = substr(rest, 0, pos);
+
+	let at = -1;
+	for (let i = 0; i < length(rest); i++)
+		if (substr(rest, i, 1) == '@')
+			at = i;
+	if (at <= 0)
+		return { error: tr('链接格式错误：缺少 UUID 或服务器地址', 'Invalid link: missing UUID or server address') };
+
+	let uuid = trim(pctDecode(substr(rest, 0, at)));
+	let hostport = substr(rest, at + 1);
+	if (hostport == '')
+		return { error: tr('链接格式错误：缺少服务器地址', 'Invalid link: missing server address') };
+
+	let host = hostport;
+	let port = 443;
+
+	if (substr(hostport, 0, 1) == '[') {
+		let rb = index(hostport, ']');
+		if (rb < 0)
+			return { error: tr('链接格式错误：IPv6 地址缺少 ]', 'Invalid link: IPv6 address is missing ]') };
+		host = substr(hostport, 1, rb - 1);
+		let tail = substr(hostport, rb + 1);
+		if (substr(tail, 0, 1) == ':')
+			port = int(substr(tail, 1));
+	}
+	else {
+		let colons = 0;
+		let colon = -1;
+		for (let i = 0; i < length(hostport); i++) {
+			if (substr(hostport, i, 1) == ':') {
+				colons++;
+				colon = i;
+			}
+		}
+		if (colons == 1) {
+			host = substr(hostport, 0, colon);
+			port = int(substr(hostport, colon + 1));
+		}
+	}
+
+	let q = {
+		encryption: '', flow: '', security: '', sni: '', peer: '',
+		fp: '', pbk: '', sid: '', alpn: '', insecure: '',
+		type: '', headertype: '', path: '', host: '', servicename: ''
+	};
+	if (query != '') {
+		let parts = split(query, '&');
+		for (let i = 0; i < length(parts); i++) {
+			let part = parts[i];
+			if (part == '')
+				continue;
+			let eq = index(part, '=');
+			let k, v;
+			if (eq >= 0) {
+				k = pctDecode(substr(part, 0, eq));
+				v = pctDecode(replace(substr(part, eq + 1), '+', ' '));
+			} else {
+				k = pctDecode(part);
+				v = '1';
+			}
+			let kl = lc(k);
+			if (kl == 'encryption') q.encryption = v;
+			else if (kl == 'flow') q.flow = v;
+			else if (kl == 'security') q.security = v;
+			else if (kl == 'sni') q.sni = v;
+			else if (kl == 'peer') q.peer = v;
+			else if (kl == 'fp') q.fp = v;
+			else if (kl == 'pbk') q.pbk = v;
+			else if (kl == 'sid') q.sid = v;
+			else if (kl == 'alpn') q.alpn = v;
+			else if (kl == 'insecure' || kl == 'allowinsecure') q.insecure = v;
+			else if (kl == 'type') q.type = v;
+			else if (kl == 'headertype') q.headertype = v;
+			else if (kl == 'path') q.path = v;
+			else if (kl == 'host') q.host = v;
+			else if (kl == 'servicename' || kl == 'service_name') q.servicename = v;
+		}
+	}
+
+	if (q.encryption != '' && lc(q.encryption) != 'none')
+		return { error: tr('不支持的 VLESS encryption: ', 'Unsupported VLESS encryption: ') + q.encryption };
+	let transport = lc(q.type);
+	if (transport == '')
+		transport = 'tcp';
+	if (!inArray(['tcp', 'ws', 'grpc', 'httpupgrade'], transport))
+		return { error: tr('VLESS 仅支持 tcp / ws / grpc / httpupgrade 传输', 'VLESS only supports tcp / ws / grpc / httpupgrade transport') };
+	let headerType = lc(q.headertype);
+	if (headerType != '' && headerType != 'none')
+		return { error: tr('当前仅支持 headerType=none 的传输', 'Only headerType=none is supported') };
+
+	let security = lc(q.security);
+	if (security == '' && q.pbk != '')
+		security = 'reality';
+	if (security != 'reality' && security != 'tls')
+		return { error: tr('当前仅支持 security=reality 或 security=tls 的 VLESS 链接', 'Only VLESS links with security=reality or security=tls are supported') };
+
+	let sni = q.sni;
+	if (sni == '')
+		sni = q.peer;
+
+	let name = (frag != '') ? trim(pctDecode(frag)) : host;
+	if (name == '')
+		name = host;
+
+	let s = blankServer();
+	s.name = name;
+	s.type = 'vless';
+	s.server = host;
+	s.port = port;
+	s.uuid = uuid;
+	s.flow = q.flow;
+	s.sni = sni;
+	s.insecure = toBool(q.insecure);
+	s.tls = true;
+	if (q.alpn != '')
+		s.tls_alpn = q.alpn;
+	if (transport != 'tcp') {
+		s.transport_type = transport;
+		if (q.path != '')
+			s.transport_path = q.path;
+		if (q.host != '')
+			s.transport_host = q.host;
+		if (q.servicename != '')
+			s.transport_service_name = q.servicename;
+	}
+	if (security == 'reality') {
+		s.tls_reality_enabled = true;
+		s.tls_reality_public_key = q.pbk;
+		s.tls_reality_short_id = q.sid;
+		s.tls_utls_fingerprint = (q.fp != '') ? q.fp : 'chrome';
+	} else {
+		s.tls_reality_enabled = false;
+		if (q.fp != '')
+			s.tls_utls_fingerprint = q.fp;
+	}
+
+	let err = validateServer(s);
+	if (err)
+		return { error: err };
+
+	return { server: s };
+}
+
+function parseTrojanUri(uri) {
+	uri = trim(sprintf('%s', uri ?? ''));
+	let m = match(uri, /^trojan:\/\/(.+)$/i);
+	if (!m)
+		return { error: tr('链接格式错误：必须以 trojan:// 开头', 'Invalid link: must start with trojan://') };
+
+	let rest = m[1], frag = '', query = '';
+	let pos = index(rest, '#');
+	if (pos >= 0) {
+		frag = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+	pos = index(rest, '?');
+	if (pos >= 0) {
+		query = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+	let at = -1;
+	for (let i = 0; i < length(rest); i++)
+		if (substr(rest, i, 1) == '@')
+			at = i;
+	if (at <= 0)
+		return { error: tr('链接格式错误：缺少密码或服务器地址', 'Invalid link: missing password or server address') };
+	let password = pctDecode(substr(rest, 0, at));
+	let hostpart = substr(rest, at + 1);
+	pos = index(hostpart, '/');
+	if (pos >= 0)
+		hostpart = substr(hostpart, 0, pos);
+	let hp = parseHostPort(hostpart, 443);
+	if (hp.error)
+		return hp;
+
+	let q = { security: '', sni: '', peer: '', fp: '', alpn: '', insecure: '', type: '', headertype: '', path: '', host: '', servicename: '' };
+	if (query != '') {
+		let parts = split(query, '&');
+		for (let i = 0; i < length(parts); i++) {
+			let part = parts[i];
+			if (part == '')
+				continue;
+			let eq = index(part, '=');
+			let k, v;
+			if (eq >= 0) {
+				k = pctDecode(substr(part, 0, eq));
+				v = pctDecode(replace(substr(part, eq + 1), '+', ' '));
+			} else {
+				k = pctDecode(part);
+				v = '1';
+			}
+			let kl = lc(k);
+			if (kl == 'security') q.security = v;
+			else if (kl == 'sni') q.sni = v;
+			else if (kl == 'peer') q.peer = v;
+			else if (kl == 'fp') q.fp = v;
+			else if (kl == 'alpn') q.alpn = v;
+			else if (kl == 'insecure' || kl == 'allowinsecure') q.insecure = v;
+			else if (kl == 'type') q.type = v;
+			else if (kl == 'headertype') q.headertype = v;
+			else if (kl == 'path') q.path = v;
+			else if (kl == 'host') q.host = v;
+			else if (kl == 'servicename' || kl == 'service_name') q.servicename = v;
+		}
+	}
+	let security = lc(q.security);
+	if (security != '' && security != 'tls')
+		return { error: tr('Trojan 仅支持 TLS（security=tls）', 'Trojan only supports TLS (security=tls)') };
+	let transport = lc(q.type);
+	if (transport == '')
+		transport = 'tcp';
+	if (!inArray(['tcp', 'ws', 'grpc', 'httpupgrade'], transport))
+		return { error: tr('Trojan 仅支持 tcp / ws / grpc / httpupgrade 传输', 'Trojan only supports tcp / ws / grpc / httpupgrade transport') };
+	let headerType = lc(q.headertype);
+	if (headerType != '' && headerType != 'none')
+		return { error: tr('当前仅支持 headerType=none 的传输', 'Only headerType=none is supported') };
+
+	let sni = (q.sni != '') ? q.sni : q.peer;
+	let name = (frag != '') ? trim(pctDecode(frag)) : hp.host;
+	if (name == '')
+		name = hp.host;
+
+	let s = blankServer();
+	s.name = name;
+	s.type = 'trojan';
+	s.server = hp.host;
+	s.port = hp.port;
+	s.password = password;
+	s.sni = sni;
+	s.insecure = toBool(q.insecure);
+	s.tls = true;
+	if (q.fp != '')
+		s.tls_utls_fingerprint = q.fp;
+	if (q.alpn != '')
+		s.tls_alpn = q.alpn;
+	if (transport != 'tcp') {
+		s.transport_type = transport;
+		if (q.path != '')
+			s.transport_path = q.path;
+		if (q.host != '')
+			s.transport_host = q.host;
+		if (q.servicename != '')
+			s.transport_service_name = q.servicename;
+	}
+	let err = validateServer(s);
+	if (err)
+		return { error: err };
+	return { server: s };
+}
+
+function parseSsUri(uri) {
+	uri = trim(sprintf('%s', uri ?? ''));
+	let m = match(uri, /^ss:\/\/(.+)$/i);
+	if (!m)
+		return { error: tr('链接格式错误：必须以 ss:// 开头', 'Invalid link: must start with ss://') };
+
+	let rest = m[1], frag = '', query = '';
+	let pos = index(rest, '#');
+	if (pos >= 0) {
+		frag = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+	pos = index(rest, '?');
+	if (pos >= 0) {
+		query = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+	if (query != '') {
+		let parts = split(query, '&');
+		for (let i = 0; i < length(parts); i++) {
+			let part = parts[i];
+			let eq = index(part, '=');
+			let k = (eq >= 0) ? pctDecode(substr(part, 0, eq)) : pctDecode(part);
+			if (lc(k) == 'plugin')
+				return { error: tr('暂不支持 Shadowsocks plugin', 'Shadowsocks plugin is not supported yet') };
+		}
+	}
+
+	let at = -1;
+	for (let i = 0; i < length(rest); i++)
+		if (substr(rest, i, 1) == '@')
+			at = i;
+	let method = '', password = '', hostpart = '';
+	if (at >= 0) {
+		let userinfo = pctDecode(substr(rest, 0, at));
+		hostpart = substr(rest, at + 1);
+		let slash = index(hostpart, '/');
+		if (slash >= 0)
+			hostpart = substr(hostpart, 0, slash);
+		let cred = (index(userinfo, ':') >= 0) ? userinfo : b64decode(userinfo);
+		if (cred == '')
+			return { error: tr('Shadowsocks 凭据解析失败', 'Failed to parse Shadowsocks credentials') };
+		let colon = index(cred, ':');
+		if (colon < 0)
+			return { error: tr('Shadowsocks 凭据格式错误', 'Invalid Shadowsocks credential format') };
+		method = trim(substr(cred, 0, colon));
+		password = substr(cred, colon + 1);
+	} else {
+		let decoded = b64decode(rest);
+		if (decoded == '')
+			return { error: tr('Shadowsocks 链接解码失败', 'Failed to decode Shadowsocks link') };
+		let a = -1;
+		for (let i = 0; i < length(decoded); i++)
+			if (substr(decoded, i, 1) == '@')
+				a = i;
+		if (a <= 0)
+			return { error: tr('Shadowsocks 凭据格式错误', 'Invalid Shadowsocks credential format') };
+		let cred = substr(decoded, 0, a);
+		hostpart = substr(decoded, a + 1);
+		let colon = index(cred, ':');
+		if (colon < 0)
+			return { error: tr('Shadowsocks 凭据格式错误', 'Invalid Shadowsocks credential format') };
+		method = trim(substr(cred, 0, colon));
+		password = substr(cred, colon + 1);
+	}
+	let hp = parseHostPort(hostpart, 8388);
+	if (hp.error)
+		return hp;
+	let name = (frag != '') ? trim(pctDecode(frag)) : hp.host;
+	if (name == '')
+		name = hp.host;
+	let s = blankServer();
+	s.name = name;
+	s.type = 'shadowsocks';
+	s.server = hp.host;
+	s.port = hp.port;
+	s.method = lc(method);
+	s.password = password;
+	s.tls = false;
+	let err = validateServer(s);
+	if (err)
+		return { error: err };
+	return { server: s };
+}
+
+function parseVmessUri(uri) {
+	uri = trim(sprintf('%s', uri ?? ''));
+	let m = match(uri, /^vmess:\/\/(.+)$/i);
+	if (!m)
+		return { error: tr('链接格式错误：必须以 vmess:// 开头', 'Invalid link: must start with vmess://') };
+	let rest = m[1], frag = '';
+	let pos = index(rest, '#');
+	if (pos >= 0) {
+		frag = substr(rest, pos + 1);
+		rest = substr(rest, 0, pos);
+	}
+	pos = index(rest, '?');
+	if (pos >= 0)
+		rest = substr(rest, 0, pos);
+	let decoded = b64decode(rest);
+	if (decoded == '')
+		return { error: tr('VMess 链接 Base64 解码失败', 'Failed to base64-decode VMess link') };
+	let j;
+	try {
+		j = json(decoded);
+	} catch (e) {
+		return { error: tr('VMess 链接 JSON 解析失败', 'Failed to parse VMess link JSON') };
+	}
+	if (!j || type(j) != 'object')
+		return { error: tr('VMess 链接 JSON 格式错误', 'Invalid VMess link JSON') };
+	let server = trim(sprintf('%s', j.add ?? ''));
+	if (server == '')
+		return { error: tr('VMess 链接缺少服务器地址', 'VMess link is missing server address') };
+	let ps = trim(sprintf('%s', j.port ?? '443'));
+	if (!isNumeric(ps))
+		return { error: tr('VMess 链接端口格式错误', 'Invalid VMess link port') };
+	let uuid = trim(sprintf('%s', j.id ?? ''));
+	let name = trim(sprintf('%s', j.ps ?? ''));
+	if (name == '' && frag != '')
+		name = trim(pctDecode(frag));
+	if (name == '')
+		name = server;
+
+	let tlsval = lc(trim(sprintf('%s', j.tls ?? '')));
+	let tls_on = (tlsval == 'tls' || tlsval == 'reality' || tlsval == '1' || tlsval == 'true');
+	let net = lc(trim(sprintf('%s', j.net ?? 'tcp')));
+	if (net == '')
+		net = 'tcp';
+
+	let s = blankServer();
+	s.name = name;
+	s.type = 'vmess';
+	s.server = server;
+	s.port = int(ps);
+	s.uuid = uuid;
+	s.vmess_security = lc(trim(sprintf('%s', j.scy ?? 'auto')));
+	if (s.vmess_security == '')
+		s.vmess_security = 'auto';
+	s.vmess_alter_id = trim(sprintf('%s', j.aid ?? '0'));
+	if (s.vmess_alter_id == '')
+		s.vmess_alter_id = '0';
+	s.tls = tls_on;
+	s.sni = trim(sprintf('%s', j.sni ?? ''));
+	s.insecure = toBool(j.allowInsecure ?? j.insecure ?? false);
+	if (j.fp != null && sprintf('%s', j.fp) != '')
+		s.tls_utls_fingerprint = sprintf('%s', j.fp);
+	if (j.alpn != null) {
+		if (type(j.alpn) == 'array')
+			s.tls_alpn = join(',', j.alpn);
+		else if (sprintf('%s', j.alpn) != '')
+			s.tls_alpn = sprintf('%s', j.alpn);
+	}
+	if (net == 'ws' || net == 'httpupgrade') {
+		s.transport_type = net;
+		let path = sprintf('%s', j.path ?? '');
+		s.transport_path = (path != '') ? path : '/';
+		if (j.host != null && sprintf('%s', j.host) != '')
+			s.transport_host = sprintf('%s', j.host);
+	} else if (net == 'grpc') {
+		s.transport_type = 'grpc';
+		let svc = sprintf('%s', j.path ?? j.serviceName ?? '');
+		if (svc != '')
+			s.transport_service_name = svc;
+	} else if (net != 'tcp') {
+		return { error: tr('VMess 仅支持 tcp / ws / grpc / httpupgrade 传输', 'VMess only supports tcp / ws / grpc / httpupgrade transport') };
+	}
+
+	let err = validateServer(s);
+	if (err)
+		return { error: err };
+	return { server: s };
+}
+
+function parseAnyUri(line) {
+	let t = trim(sprintf('%s', line ?? ''));
+	if (match(t, /^(hy2|hysteria2):\/\//i))
+		return parseHy2Uri(t);
+	if (match(t, /^vless:\/\//i))
+		return parseVlessUri(t);
+	if (match(t, /^trojan:\/\//i))
+		return parseTrojanUri(t);
+	if (match(t, /^ss:\/\//i))
+		return parseSsUri(t);
+	if (match(t, /^vmess:\/\//i))
+		return parseVmessUri(t);
+	return { error: tr('不支持的链接类型', 'Unsupported link type') };
+}
+
+function doImportServer(parsed, activateArg, source) {
+	if (parsed.error)
+		return { ok: false, error: parsed.error };
+
+	let s = parsed.server;
+	s.source = source ?? 'manual';
+	let data = loadStore();
+	let idx = -1;
+	let key = serverKey(s);
+	for (let i = 0; i < length(data.servers); i++) {
+		if (serverKey(data.servers[i]) == key) {
+			idx = i;
+			break;
+		}
+	}
+
+	let oldServers = data.servers;
+	let isNew = (idx < 0);
+	if (isNew) {
+		s.id = nextId(data);
+		push(data.servers, s);
+	} else {
+		s.id = data.servers[idx].id;
+		if (source == null)
+			s.source = data.servers[idx].source || 'manual';
+		data.servers[idx] = s;
+	}
+
+	let activate = toBool(activateArg) || (data.active == s.id);
+	if (activate) {
+		let r = applyServerToRaw(s);
+		if (!r.ok) {
+			data.servers = oldServers;
+			return r;
+		}
+		data.active = s.id;
+	}
+
+	saveStore(data);
+
+	let restarted = false;
+	if (activate && isRunning())
+		restarted = restartService();
+
+	return { ok: true, id: s.id, name: s.name, type: s.type, updated: !isNew, restarted: restarted };
+}
+
+function actionImportLink(uri, activateArg) {
+	let t = trim(sprintf('%s', uri ?? ''));
+	if (!match(t, /^(hy2|hysteria2|vless|trojan|ss|vmess):\/\//i))
+		return { ok: false, error: tr('链接格式错误：仅支持 hy2://、hysteria2://、vless://、trojan://、ss:// 或 vmess://', 'Invalid link: only hy2://, hysteria2://, vless://, trojan://, ss:// and vmess:// are supported') };
+	return doImportServer(parseAnyUri(t), activateArg, 'manual');
+}
+
+function actionImportHy2(uri, activateArg) {
+	return doImportServer(parseHy2Uri(uri), activateArg, 'manual');
+}
+
+function actionImportVless(uri, activateArg) {
+	return doImportServer(parseVlessUri(uri), activateArg, 'manual');
+}
+
+function nowUnix() {
+	let t = int(trim(run('date +%s').out || '0'));
+	return isNumeric(sprintf('%s', t)) ? t : 0;
+}
+
+function acquireLock() {
+	for (let i = 0; i < 10; i++) {
+		if (run('mkdir ' + shQuote(LOCK_DIR) + ' 2>/dev/null').code == 0) {
+			writefile(LOCK_DIR + '/ts', sprintf('%s\n', nowUnix()));
+			return true;
+		}
+		let ts = int(trim(readfile(LOCK_DIR + '/ts') ?? '0'));
+		if (ts > 0 && nowUnix() - ts > 120) {
+			run('rm -rf ' + shQuote(LOCK_DIR));
+			continue;
+		}
+		run('sleep 1');
+	}
+	return false;
+}
+
+function releaseLock() {
+	run('rm -rf ' + shQuote(LOCK_DIR));
+}
+
+function applyCron(sub) {
+	let current = readfile(CRON_FILE) ?? '';
+	let lines = split(current, '\n');
+	let out = [];
+	let skip = false;
+	for (let i = 0; i < length(lines); i++) {
+		let line = lines[i];
+		if (line == CRON_BEGIN) {
+			skip = true;
+			continue;
+		}
+		if (line == CRON_END) {
+			skip = false;
+			continue;
+		}
+		if (!skip)
+			push(out, line);
+	}
+	let body = '';
+	for (let i = 0; i < length(out); i++) {
+		if (i > 0)
+			body += '\n';
+		body += out[i];
+	}
+	while (length(body) > 0 && substr(body, -1, 1) == '\n')
+		body = substr(body, 0, -1);
+	let need = (sub && trim(sprintf('%s', sub.url ?? '')) != '' && int(sub.interval ?? 0) > 0);
+	let add = '';
+	if (need)
+		add = CRON_BEGIN + '\n* * * * * /usr/libexec/singbox-raw subscription-auto >/dev/null 2>&1\n' + CRON_END + '\n';
+	let text = body;
+	if (add != '') {
+		if (text != '')
+			text += '\n';
+		text += add;
+	}
+	if (text != current) {
+		if (writefile(CRON_FILE, text)) {
+			chmod(CRON_FILE, 384);
+			run('/etc/init.d/cron restart >/dev/null 2>&1');
+		}
+	}
+}
+
+function yamlStripComment(line) {
+	let quote = '';
+	let out = '';
+	for (let i = 0; i < length(line); i++) {
+		let c = substr(line, i, 1);
+		if (quote != '') {
+			out += c;
+			if (c == quote)
+				quote = '';
+			continue;
+		}
+		if (c == '"' || c == "'") {
+			quote = c;
+			out += c;
+			continue;
+		}
+		if (c == '#' && (i == 0 || substr(line, i - 1, 1) == ' ' || substr(line, i - 1, 1) == '\t'))
+			break;
+		out += c;
+	}
+	return out;
+}
+
+function yamlFindColon(s) {
+	let quote = '';
+	let depth = 0;
+	for (let i = 0; i < length(s); i++) {
+		let c = substr(s, i, 1);
+		if (quote != '') {
+			if (c == quote)
+				quote = '';
+			continue;
+		}
+		if (c == '"' || c == "'") {
+			quote = c;
+			continue;
+		}
+		if (c == '[' || c == '{')
+			depth++;
+		else if (c == ']' || c == '}')
+			depth--;
+		else if (c == ':' && depth == 0)
+			return i;
+	}
+	return -1;
+}
+
+function yamlSplitTop(s, sep) {
+	let out = [];
+	let quote = '';
+	let depth = 0;
+	let cur = '';
+	for (let i = 0; i < length(s); i++) {
+		let c = substr(s, i, 1);
+		if (quote != '') {
+			cur += c;
+			if (c == quote)
+				quote = '';
+			continue;
+		}
+		if (c == '"' || c == "'") {
+			quote = c;
+			cur += c;
+			continue;
+		}
+		if (c == '[' || c == '{')
+			depth++;
+		else if (c == ']' || c == '}')
+			depth--;
+		if (c == sep && depth == 0) {
+			push(out, cur);
+			cur = '';
+		} else {
+			cur += c;
+		}
+	}
+	push(out, cur);
+	return out;
+}
+
+function yamlScalar(v) {
+	v = trim(v);
+	if (length(v) >= 2) {
+		let first = substr(v, 0, 1);
+		let last = substr(v, -1, 1);
+		if ((first == '"' && last == '"') || (first == "'" && last == "'")) {
+			let out = '';
+			let inner = substr(v, 1, length(v) - 2);
+			let esc = false;
+			for (let i = 0; i < length(inner); i++) {
+				let c = substr(inner, i, 1);
+				if (first == '"' && esc) {
+					if (c == 'n') out += '\n';
+					else if (c == 't') out += '\t';
+					else out += c;
+					esc = false;
+				} else if (first == '"' && c == '\\') {
+					esc = true;
+				} else {
+					out += c;
+				}
+			}
+			return out;
+		}
+	}
+	let l = lc(v);
+	if (l == 'true')
+		return true;
+	if (l == 'false')
+		return false;
+	if (l == 'null' || l == '~')
+		return '';
+	return v;
+}
+
+function yamlParseValue(s) {
+	s = trim(s);
+	if (substr(s, 0, 1) == '[' && substr(s, -1, 1) == ']') {
+		let inner = trim(substr(s, 1, length(s) - 2));
+		let out = [];
+		if (inner == '')
+			return out;
+		let parts = yamlSplitTop(inner, ',');
+		for (let i = 0; i < length(parts); i++)
+			push(out, yamlParseValue(trim(parts[i])));
+		return out;
+	}
+	if (substr(s, 0, 1) == '{' && substr(s, -1, 1) == '}') {
+		let inner = trim(substr(s, 1, length(s) - 2));
+		let out = {};
+		if (inner == '')
+			return out;
+		let parts = yamlSplitTop(inner, ',');
+		for (let i = 0; i < length(parts); i++) {
+			let part = trim(parts[i]);
+			if (part == '')
+				continue;
+			let colon = yamlFindColon(part);
+			if (colon < 0)
+				continue;
+			let k = sprintf('%s', yamlScalar(trim(substr(part, 0, colon))));
+			out[k] = yamlParseValue(trim(substr(part, colon + 1)));
+		}
+		return out;
+	}
+	return yamlScalar(s);
+}
+
+let yamlParseBlock;
+
+function yamlParseMapInto(lines, idx, indent, obj) {
+	while (idx < length(lines) && lines[idx].indent == indent) {
+		let text = lines[idx].text;
+		if (substr(text, 0, 1) == '-' && (length(text) == 1 || substr(text, 1, 1) == ' '))
+			break;
+		let colon = yamlFindColon(text);
+		if (colon < 0) {
+			idx++;
+			continue;
+		}
+		let key = sprintf('%s', yamlScalar(trim(substr(text, 0, colon))));
+		let vs = trim(substr(text, colon + 1));
+		idx++;
+		if (vs != '') {
+			obj[key] = yamlParseValue(vs);
+		} else if (idx < length(lines) && lines[idx].indent > indent) {
+			let r = yamlParseBlock(lines, idx, lines[idx].indent);
+			obj[key] = r.value;
+			idx = r.idx;
+		} else {
+			obj[key] = '';
+		}
+	}
+	return { idx: idx };
+}
+
+yamlParseBlock = function(lines, idx, indent) {
+	if (idx >= length(lines))
+		return { value: null, idx: idx };
+	let first = lines[idx].text;
+	let isSeq = (substr(first, 0, 1) == '-' && (length(first) == 1 || substr(first, 1, 1) == ' '));
+	if (isSeq) {
+		let arr = [];
+		while (idx < length(lines) && lines[idx].indent == indent) {
+			let text = lines[idx].text;
+			if (!(substr(text, 0, 1) == '-' && (length(text) == 1 || substr(text, 1, 1) == ' ')))
+				break;
+			let rest = trim(substr(text, 1));
+			idx++;
+			if (rest == '') {
+				if (idx < length(lines) && lines[idx].indent > indent) {
+					let r = yamlParseBlock(lines, idx, lines[idx].indent);
+					push(arr, r.value);
+					idx = r.idx;
+				} else {
+					push(arr, '');
+				}
+			} else if (substr(rest, 0, 1) == '{' || substr(rest, 0, 1) == '[') {
+				push(arr, yamlParseValue(rest));
+			} else {
+				let colon = yamlFindColon(rest);
+				if (colon >= 0) {
+					let obj = {};
+					let k = sprintf('%s', yamlScalar(trim(substr(rest, 0, colon))));
+					let vs = trim(substr(rest, colon + 1));
+					if (vs != '')
+						obj[k] = yamlParseValue(vs);
+					else if (idx < length(lines) && lines[idx].indent > indent + 2) {
+						let r = yamlParseBlock(lines, idx, lines[idx].indent);
+						obj[k] = r.value;
+						idx = r.idx;
+					} else {
+						obj[k] = '';
+					}
+					if (idx < length(lines) && lines[idx].indent > indent) {
+						let r = yamlParseMapInto(lines, idx, lines[idx].indent, obj);
+						idx = r.idx;
+					}
+					push(arr, obj);
+				} else {
+					push(arr, yamlScalar(rest));
+				}
+			}
+		}
+		return { value: arr, idx: idx };
+	}
+	let obj = {};
+	let r = yamlParseMapInto(lines, idx, indent, obj);
+	return { value: obj, idx: r.idx };
+};
+
+function parseClashYaml(body) {
+	body = replace(body, '\r', '');
+	let rawLines = split(body, '\n');
+	let lines = [];
+	let inProxies = false;
+	let baseIndent = -1;
+	for (let i = 0; i < length(rawLines); i++) {
+		let s = yamlStripComment(rawLines[i]);
+		if (trim(s) == '')
+			continue;
+		let indent = 0;
+		while (indent < length(s) && substr(s, indent, 1) == ' ')
+			indent++;
+		let text = trim(s);
+		if (!inProxies) {
+			if (match(text, /^proxies[ \t]*:/)) {
+				inProxies = true;
+				baseIndent = indent;
+				let colon = index(text, ':');
+				let rest = trim(substr(text, colon + 1));
+				if (rest != '' && substr(rest, 0, 1) == '[') {
+					let v = yamlParseValue(rest);
+					return (type(v) == 'array') ? v : [];
+				}
+			}
+			continue;
+		}
+		if (indent <= baseIndent)
+			break;
+		push(lines, { indent: indent, text: text });
+	}
+	if (!inProxies || length(lines) == 0)
+		return [];
+	let parsed = yamlParseBlock(lines, 0, lines[0].indent);
+	return (type(parsed.value) == 'array') ? parsed.value : [];
+}
+
+function clashFirst(p, keys) {
+	for (let i = 0; i < length(keys); i++) {
+		let v = p[keys[i]];
+		if (v != null && sprintf('%s', v) != '')
+			return v;
+	}
+	return '';
+}
+
+function clashAlpn(v) {
+	if (v == null)
+		return '';
+	if (type(v) == 'array')
+		return join(',', v);
+	let sv = trim(sprintf('%s', v));
+	return sv;
+}
+
+function clashApplyTransport(p, s) {
+	let net = lc(trim(sprintf('%s', clashFirst(p, ['network', 'net']) || 'tcp')));
+	if (net == '')
+		net = 'tcp';
+	if (net == 'tcp')
+		return '';
+	if (net == 'ws' || net == 'httpupgrade') {
+		let opts = p['ws-opts'];
+		if (!opts || type(opts) != 'object')
+			opts = p['http-opts'];
+		if (!opts || type(opts) != 'object')
+			opts = {};
+		s.transport_type = net;
+		let path = clashFirst(opts, ['path']);
+		if (type(path) == 'array')
+			path = (length(path) > 0) ? path[0] : '';
+		s.transport_path = (sprintf('%s', path ?? '') != '') ? sprintf('%s', path) : '/';
+		let headers = opts.headers;
+		if (headers && type(headers) == 'object') {
+			let host = headers.Host ?? headers.host ?? '';
+			if (type(host) == 'array')
+				host = (length(host) > 0) ? host[0] : '';
+			s.transport_host = trim(sprintf('%s', host));
+		}
+		return '';
+	}
+	if (net == 'grpc') {
+		s.transport_type = 'grpc';
+		let go = p['grpc-opts'];
+		if (go && type(go) == 'object')
+			s.transport_service_name = trim(sprintf('%s', clashFirst(go, ['grpc-service-name', 'service-name', 'serviceName'])));
+		return '';
+	}
+	return tr('Clash 节点使用了暂不支持的传输方式: ', 'Clash node uses unsupported transport: ') + net;
+}
+
+function clashProxyToServer(p) {
+	if (!p || type(p) != 'object')
+		return { error: 'invalid proxy' };
+	let ptype = lc(trim(sprintf('%s', p.type ?? '')));
+	let server = trim(sprintf('%s', p.server ?? ''));
+	let port = trim(sprintf('%s', p.port ?? '443'));
+	if (server == '' || !isNumeric(port))
+		return { error: 'missing server or port' };
+	let s = blankServer();
+	s.name = trim(sprintf('%s', p.name ?? server));
+	if (s.name == '') s.name = server;
+	s.server = server;
+	s.port = int(port);
+	s.source = 'subscription';
+	s.tls_alpn = clashAlpn(p.alpn);
+	s.tls_utls_fingerprint = trim(sprintf('%s', clashFirst(p, ['client-fingerprint', 'fingerprint'])));
+	s.insecure = toBool(clashFirst(p, ['skip-cert-verify', 'allowInsecure']));
+
+	let err = '';
+	if (ptype == 'vless') {
+		s.type = 'vless';
+		s.uuid = trim(sprintf('%s', p.uuid ?? ''));
+		s.flow = trim(sprintf('%s', p.flow ?? ''));
+		s.sni = trim(sprintf('%s', clashFirst(p, ['servername', 'sni'])));
+		let ro = p['reality-opts'];
+		if (ro && type(ro) == 'object') {
+			s.tls_reality_enabled = true;
+			s.tls_reality_public_key = trim(sprintf('%s', clashFirst(ro, ['public-key', 'public_key'])));
+			s.tls_reality_short_id = trim(sprintf('%s', clashFirst(ro, ['short-id', 'short_id'])));
+		}
+		s.tls = true;
+		err = clashApplyTransport(p, s);
+	} else if (ptype == 'vmess') {
+		s.type = 'vmess';
+		s.uuid = trim(sprintf('%s', p.uuid ?? ''));
+		let sec = lc(trim(sprintf('%s', clashFirst(p, ['cipher', 'scy', 'security']) || 'auto')));
+		if (sec == 'chacha20-ietf-poly1305') sec = 'chacha20-poly1305';
+		s.vmess_security = sec;
+		s.vmess_alter_id = trim(sprintf('%s', clashFirst(p, ['alterId', 'aid']) || '0'));
+		s.tls = toBool(clashFirst(p, ['tls']));
+		s.sni = trim(sprintf('%s', clashFirst(p, ['servername', 'sni'])));
+		err = clashApplyTransport(p, s);
+	} else if (ptype == 'trojan') {
+		s.type = 'trojan';
+		s.password = sprintf('%s', p.password ?? '');
+		s.sni = trim(sprintf('%s', clashFirst(p, ['sni', 'servername'])));
+		s.tls = true;
+		err = clashApplyTransport(p, s);
+	} else if (ptype == 'ss') {
+		if (sprintf('%s', p.plugin ?? '') != '')
+			return { error: 'shadowsocks plugin unsupported' };
+		s.type = 'shadowsocks';
+		s.method = lc(trim(sprintf('%s', clashFirst(p, ['cipher', 'method']))));
+		s.password = sprintf('%s', p.password ?? '');
+		s.tls = false;
+	} else if (ptype == 'hysteria2' || ptype == 'hy2') {
+		s.type = 'hysteria2';
+		s.password = sprintf('%s', p.password ?? '');
+		s.sni = trim(sprintf('%s', clashFirst(p, ['sni', 'servername'])));
+		let obfs = lc(trim(sprintf('%s', p.obfs ?? '')));
+		if (obfs == 'salamander' || obfs == 'gecko') {
+			s.obfs_type = obfs;
+			s.obfs_password = sprintf('%s', clashFirst(p, ['obfs-password', 'obfs_password']) ?? '');
+		}
+		let ports = sprintf('%s', p.ports ?? '');
+		if (ports != '')
+			s.server_ports = ports;
+		s.tls = true;
+	} else {
+		return { error: 'unsupported clash type ' + ptype };
+	}
+	if (err != '')
+		return { error: err };
+	err = validateServer(s);
+	if (err != '')
+		return { error: err };
+	return { server: s };
+}
+
+function parseClashSubscription(body) {
+	let proxies = parseClashYaml(body);
+	let servers = [];
+	let skipped = 0;
+	for (let i = 0; i < length(proxies); i++) {
+		let r = clashProxyToServer(proxies[i]);
+		if (r.error) {
+			skipped++;
+			continue;
+		}
+		push(servers, r.server);
+	}
+	return { servers: servers, skipped: skipped };
+}
+
+function normalizeSubscriptionArgs(url, intervalVal, uaVal) {
+	url = trim(sprintf('%s', url ?? ''));
+	let iv = trim(sprintf('%s', intervalVal ?? '0'));
+	if (iv == '')
+		iv = '0';
+	let ua = trim(sprintf('%s', uaVal ?? ''));
+	if (url != '' && (length(url) > 4096 || !match(url, /^https?:\/\/.+$/) || match(url, /[ \t\r\n]/) || index(url, "'") >= 0 || index(url, '"') >= 0))
+		return { error: tr('订阅链接必须是有效的 http(s) URL', 'Subscription URL must be a valid http(s) URL') };
+	if (!isNumeric(iv) || int(iv) < 0 || int(iv) > 43200)
+		return { error: tr('更新间隔必须是 0-43200 的分钟数', 'Update interval must be 0-43200 minutes') };
+	if (length(ua) > 256 || match(ua, /[\r\n]/) || index(ua, "'") >= 0 || index(ua, '"') >= 0)
+		return { error: tr('User-Agent 格式不正确', 'Invalid User-Agent') };
+	let interval = int(iv);
+	if (interval > 0 && url == '')
+		return { error: tr('启用自动更新时必须填写订阅链接', 'Subscription URL is required when auto update is enabled') };
+	return { url: url, interval: interval, user_agent: ua };
+}
+
+function fetchSubscription(url, ua) {
+	let userAgent = trim(sprintf('%s', ua ?? ''));
+	if (userAgent == '')
+		userAgent = DEFAULT_UA;
+	let r = run('curl -fsSL --max-time 25 --connect-timeout 10 -A ' + shQuote(userAgent) + ' ' + shQuote(url));
+	if (r.code != 0)
+		return { error: tr('订阅获取失败: ', 'Failed to fetch subscription: ') + trim(r.out) };
+	let body = r.out ?? '';
+	if (trim(body) == '')
+		return { error: tr('订阅内容为空', 'Subscription response is empty') };
+	let isClash = (index(body, 'proxies:') >= 0);
+	if (!isClash && index(body, '://') < 0) {
+		let dec = b64decode(body);
+		if (dec != '') {
+			body = dec;
+			isClash = (index(body, 'proxies:') >= 0);
+		}
+	}
+	body = replace(body, '\r', '');
+	let servers = [];
+	let skipped = 0;
+	let seen = {};
+	if (isClash) {
+		let c = parseClashSubscription(body);
+		skipped = c.skipped;
+		for (let i = 0; i < length(c.servers); i++) {
+			let s = c.servers[i];
+			let key = serverKey(s);
+			if (seen[key] != null) {
+				skipped++;
+				continue;
+			}
+			seen[key] = true;
+			push(servers, s);
+		}
+	} else {
+		let lines = split(body, '\n');
+		for (let i = 0; i < length(lines); i++) {
+			let line = trim(lines[i]);
+			if (line == '' || substr(line, 0, 1) == '#')
+				continue;
+			let parsed = parseAnyUri(line);
+			if (parsed.error) {
+				skipped++;
+				continue;
+			}
+			let s = parsed.server;
+			s.source = 'subscription';
+			let key = serverKey(s);
+			if (seen[key] != null) {
+				skipped++;
+				continue;
+			}
+			seen[key] = true;
+			push(servers, s);
+		}
+	}
+	if (length(servers) == 0)
+		return { error: tr('订阅链接未解析到有效节点', 'No valid nodes found in subscription') };
+	return { servers: servers, skipped: skipped };
+}
+
+function nextFreeId(used) {
+	let max = 0;
+	for (let k, v in used) {
+		let m = match(k, /^node-([0-9]+)$/);
+		if (m && int(m[1]) > max)
+			max = int(m[1]);
+	}
+	let id = 'node-' + (max + 1);
+	while (used[id])
+		id = 'node-' + (++max + 1);
+	return id;
+}
+
+function subscriptionUpdateCore(url, intervalVal, uaVal) {
+	let norm = normalizeSubscriptionArgs(url, intervalVal, uaVal);
+	if (norm.error)
+		return { ok: false, error: norm.error };
+	let data = loadStore();
+	let oldActiveId = data.active || '';
+	let oldActive = findServer(data, oldActiveId);
+	let oldActiveJson = oldActive ? sprintf('%J', oldActive) : '';
+	data.subscription.url = norm.url;
+	data.subscription.interval = norm.interval;
+	data.subscription.user_agent = norm.user_agent;
+	let now = nowUnix();
+	let f = fetchSubscription(norm.url, norm.user_agent);
+	data.subscription.last_attempt = now;
+	if (f.error) {
+		data.subscription.last_error = f.error;
+		saveStore(data);
+		applyCron(data.subscription);
+		return { ok: false, error: f.error };
+	}
+
+	let manual = [];
+	let oldSub = {};
+	let used = {};
+	for (let i = 0; i < length(data.servers); i++) {
+		let s = data.servers[i];
+		used[s.id] = true;
+		if (s.source == 'subscription')
+			oldSub[serverKey(s)] = s;
+		else
+			push(manual, s);
+	}
+	let newSub = [];
+	let seen = {};
+	let added = 0, updated = 0;
+	for (let i = 0; i < length(f.servers); i++) {
+		let ns = f.servers[i];
+		let key = serverKey(ns);
+		if (seen[key] != null)
+			continue;
+		seen[key] = true;
+		let ex = oldSub[key];
+		if (ex) {
+			ns.id = ex.id;
+			updated++;
+		} else {
+			ns.id = nextFreeId(used);
+			added++;
+		}
+		used[ns.id] = true;
+		push(newSub, ns);
+	}
+	let removed = length(oldSub) - updated;
+	if (removed < 0)
+		removed = 0;
+	let all = manual;
+	for (let i = 0; i < length(newSub); i++)
+		push(all, newSub[i]);
+	data.servers = all;
+	if (oldActiveId != '' && !findServer(data, oldActiveId)) {
+		if (oldActive && oldActive.source == 'subscription' && length(newSub) > 0)
+			data.active = newSub[0].id;
+		else
+			data.active = length(all) > 0 ? all[0].id : '';
+	}
+	let newActive = findServer(data, data.active || '');
+	let newActiveJson = newActive ? sprintf('%J', newActive) : '';
+	let needApply = (newActive != null && oldActiveJson != newActiveJson);
+	let snap = snapshotConfig();
+	if (needApply) {
+		let r = applyServerToRaw(newActive);
+		if (!r.ok)
+			return r;
+	}
+	data.subscription.last_update = now;
+	data.subscription.last_attempt = now;
+	data.subscription.last_count = length(newSub);
+	data.subscription.last_skipped = f.skipped;
+	data.subscription.last_error = '';
+	saveStore(data);
+	applyCron(data.subscription);
+	let rr = restartWithRollback(snap, needApply && isRunning());
+	if (!rr.ok)
+		return rr;
+	return {
+		ok: true,
+		added: added,
+		updated: updated,
+		removed: removed,
+		total: length(newSub),
+		skipped: f.skipped,
+		last_update: now,
+		restarted: rr.restarted,
+		active: data.active || ''
+	};
+}
+
+function actionSubscriptionSave(url, intervalVal, uaVal) {
+	let norm = normalizeSubscriptionArgs(url, intervalVal, uaVal);
+	if (norm.error)
+		return { ok: false, error: norm.error };
+	let data = loadStore();
+	data.subscription.url = norm.url;
+	data.subscription.interval = norm.interval;
+	data.subscription.user_agent = norm.user_agent;
+	saveStore(data);
+	applyCron(data.subscription);
+	return { ok: true, subscription: data.subscription };
+}
+
+function actionSubscriptionUpdate(url, intervalVal, uaVal) {
+	return subscriptionUpdateCore(url, intervalVal, uaVal);
+}
+
+function actionSubscriptionAuto() {
+	let data = loadStore();
+	let sub = data.subscription;
+	if (trim(sprintf('%s', sub.url ?? '')) == '' || int(sub.interval ?? 0) <= 0)
+		return { ok: true, skipped: true };
+	let now = nowUnix();
+	let last = int(sub.last_attempt ?? 0);
+	if (last > 0 && now - last < int(sub.interval) * 60)
+		return { ok: true, skipped: true };
+	return subscriptionUpdateCore(sub.url, sub.interval, sub.user_agent);
+}
+
+function actionSaveConfigRule(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	let kind = sprintf('%s', p.kind ?? '');
+	if (kind != 'route' && kind != 'dns')
+		return { ok: false, error: tr('规则类型必须是 route 或 dns', 'Rule kind must be route or dns') };
+	let rule = p.rule;
+	if (!rule || type(rule) != 'object')
+		return { ok: false, error: tr('规则必须是 JSON 对象', 'Rule must be a JSON object') };
+	let raw = readJson(RAW_FILE);
+	if (!raw || type(raw) != 'object')
+		return { ok: false, error: tr('raw.json 解析失败', 'Failed to parse raw.json') };
+	let container = (kind == 'route') ? raw.route : raw.dns;
+	if (!container || type(container) != 'object') {
+		container = {};
+		if (kind == 'route') raw.route = container; else raw.dns = container;
+	}
+	if (type(container.rules) != 'array')
+		container.rules = [];
+	let idx = (p.index == null) ? -1 : int(p.index);
+	if (idx >= length(container.rules))
+		return { ok: false, error: tr('规则索引超出范围', 'Rule index out of range') };
+	let snap = snapshotConfig();
+	let wasRunning = isRunning();
+	if (idx < 0) {
+		push(container.rules, rule);
+		idx = length(container.rules) - 1;
+	} else {
+		container.rules[idx] = rule;
+	}
+	let w = writeRawConfig(raw);
+	if (!w.ok)
+		return w;
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, index: idx, restarted: rr.restarted };
+}
+
+function actionDeleteConfigRule(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	let kind = sprintf('%s', p.kind ?? '');
+	if (kind != 'route' && kind != 'dns')
+		return { ok: false, error: tr('规则类型必须是 route 或 dns', 'Rule kind must be route or dns') };
+	let idx = int(p.index ?? -1);
+	let raw = readJson(RAW_FILE);
+	if (!raw || type(raw) != 'object')
+		return { ok: false, error: tr('raw.json 解析失败', 'Failed to parse raw.json') };
+	let container = (kind == 'route') ? raw.route : raw.dns;
+	if (!container || type(container) != 'object' || type(container.rules) != 'array')
+		return { ok: false, error: tr('规则列表不存在', 'Rule list does not exist') };
+	if (idx < 0 || idx >= length(container.rules))
+		return { ok: false, error: tr('规则索引超出范围', 'Rule index out of range') };
+	let snap = snapshotConfig();
+	let wasRunning = isRunning();
+	let left = [];
+	for (let i = 0; i < length(container.rules); i++)
+		if (i != idx)
+			push(left, container.rules[i]);
+	container.rules = left;
+	let w = writeRawConfig(raw);
+	if (!w.ok)
+		return w;
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, restarted: rr.restarted };
+}
+
+function actionMoveConfigRule(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	let kind = sprintf('%s', p.kind ?? '');
+	if (kind != 'route' && kind != 'dns')
+		return { ok: false, error: tr('规则类型必须是 route 或 dns', 'Rule kind must be route or dns') };
+	let idx = int(p.index ?? -1);
+	let dir = int(p.dir ?? 0);
+	if (dir != -1 && dir != 1)
+		return { ok: false, error: tr('移动方向必须是 -1 或 1', 'Move direction must be -1 or 1') };
+	let raw = readJson(RAW_FILE);
+	if (!raw || type(raw) != 'object')
+		return { ok: false, error: tr('raw.json 解析失败', 'Failed to parse raw.json') };
+	let container = (kind == 'route') ? raw.route : raw.dns;
+	if (!container || type(container) != 'object' || type(container.rules) != 'array')
+		return { ok: false, error: tr('规则列表不存在', 'Rule list does not exist') };
+	let n = int(idx) + int(dir);
+	if (idx < 0 || idx >= length(container.rules) || n < 0 || n >= length(container.rules))
+		return { ok: false, error: tr('无法继续移动规则', 'Cannot move rule further') };
+	let snap = snapshotConfig();
+	let wasRunning = isRunning();
+	let tmp = container.rules[idx];
+	container.rules[idx] = container.rules[n];
+	container.rules[n] = tmp;
+	let w = writeRawConfig(raw);
+	if (!w.ok)
+		return w;
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, index: n, restarted: rr.restarted };
+}
+
+function actionSaveRoutingSettings(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	let raw = readJson(RAW_FILE);
+	if (!raw || type(raw) != 'object')
+		return { ok: false, error: tr('raw.json 解析失败', 'Failed to parse raw.json') };
+	if (!raw.route || type(raw.route) != 'object')
+		raw.route = {};
+	if (!raw.dns || type(raw.dns) != 'object')
+		raw.dns = {};
+	let routeFinal = trim(sprintf('%s', p.route_final ?? ''));
+	let dnsFinal = trim(sprintf('%s', p.dns_final ?? ''));
+	if (routeFinal != '' && !inArray(outboundTags(raw), routeFinal))
+		return { ok: false, error: tr('路由默认出站不存在', 'Route final outbound does not exist') };
+	if (dnsFinal != '' && !inArray(dnsServerTags(raw), dnsFinal))
+		return { ok: false, error: tr('DNS 默认服务器不存在', 'DNS final server does not exist') };
+	let snap = snapshotConfig();
+	let wasRunning = isRunning();
+	if (routeFinal != '') raw.route.final = routeFinal;
+	if (dnsFinal != '') raw.dns.final = dnsFinal;
+	let w = writeRawConfig(raw);
+	if (!w.ok)
+		return w;
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, restarted: rr.restarted };
+}
+
+function actionMoveNode(payload) {
+	let p;
+	try {
+		p = json(payload);
+	} catch (e) {
+		return { ok: false, error: tr('参数解析失败', 'Failed to parse parameters') };
+	}
+	if (!p || type(p) != 'object')
+		return { ok: false, error: tr('参数格式错误', 'Invalid parameter format') };
+	let id = sprintf('%s', p.id ?? '');
+	let dir = int(p.dir ?? 0);
+	if (dir != -1 && dir != 1)
+		return { ok: false, error: tr('移动方向必须是 -1 或 1', 'Move direction must be -1 or 1') };
+	let data = loadStore();
+	let idx = -1;
+	for (let i = 0; i < length(data.servers); i++)
+		if (data.servers[i].id == id) {
+			idx = i;
+			break;
+		}
+	if (idx < 0)
+		return { ok: false, error: tr('节点不存在', 'Node does not exist') };
+	let n = idx + dir;
+	if (n < 0 || n >= length(data.servers))
+		return { ok: false, error: tr('无法继续移动节点', 'Cannot move node further') };
+	let tmp = data.servers[idx];
+	data.servers[idx] = data.servers[n];
+	data.servers[n] = tmp;
+	saveStore(data);
+	return { ok: true };
+}
+
+function actionDeleteSubscriptionNodes() {
+	let data = loadStore();
+	let manual = [];
+	let removed = 0;
+	for (let i = 0; i < length(data.servers); i++) {
+		if (data.servers[i].source == 'subscription')
+			removed++;
+		else
+			push(manual, data.servers[i]);
+	}
+	if (removed == 0)
+		return { ok: false, error: tr('没有订阅来源的节点', 'No subscription-sourced nodes') };
+	if (length(manual) == 0)
+		return { ok: false, error: tr('至少保留一个手动节点', 'At least one manual node must be kept') };
+	let oldActiveId = data.active || '';
+	let wasRunning = isRunning();
+	let snap = snapshotConfig();
+	let activeRemoved = false;
+	let active = findServer(data, oldActiveId);
+	if (active && active.source == 'subscription') {
+		activeRemoved = true;
+		data.active = manual[0].id;
+		let r = applyServerToRaw(manual[0]);
+		if (!r.ok)
+			return r;
+	}
+	data.servers = manual;
+	saveStore(data);
+	let rr = restartWithRollback(snap, activeRemoved && wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, removed: removed, restarted: rr.restarted };
+}
+
+function actionRestoreBackup() {
+	let snap = snapshotConfig();
+	if (snap.raw_bak == null || snap.store_bak == null)
+		return { ok: false, error: tr('没有可恢复的备份', 'No backup available') };
+	let rawBak = null, storeBak = null;
+	try {
+		rawBak = json(snap.raw_bak);
+		storeBak = json(snap.store_bak);
+	} catch (e) {
+		return { ok: false, error: tr('备份内容解析失败', 'Failed to parse backup contents') };
+	}
+	if (!rawBak || type(rawBak) != 'object' || !storeBak || type(storeBak) != 'object' || type(storeBak.servers) != 'array')
+		return { ok: false, error: tr('备份内容格式不正确', 'Invalid backup format') };
+	if (!writefile(RAW_NEW, snap.raw_bak))
+		return { ok: false, error: tr('无法写入临时配置', 'Cannot write temporary config') };
+	chmod(RAW_NEW, 384);
+	let chk = run(PROG + ' check -c ' + RAW_NEW);
+	if (chk.code != 0) {
+		unlink(RAW_NEW);
+		return { ok: false, error: tr('sing-box check 失败: ', 'sing-box check failed: ') + trim(chk.out) };
+	}
+	let wasRunning = isRunning();
+	if (snap.raw != null) {
+		writefile(RAW_BAK, snap.raw);
+		chmod(RAW_BAK, 384);
+	}
+	writefile(RAW_FILE, snap.raw_bak);
+	chmod(RAW_FILE, 384);
+	if (snap.store != null) {
+		writefile(STORE_BAK, snap.store);
+		chmod(STORE_BAK, 384);
+	}
+	writefile(STORE, snap.store_bak);
+	chmod(STORE, 384);
+	ensureSubscription(storeBak);
+	applyCron(storeBak.subscription);
+	let rr = restartWithRollback(snap, wasRunning);
+	if (!rr.ok)
+		return rr;
+	return { ok: true, restarted: rr.restarted };
+}
+
+function pctEncode(s) {
+	let out = '';
+	let str = sprintf('%s', s ?? '');
+	for (let i = 0; i < length(str); i++) {
+		let c = substr(str, i, 1);
+		let o = ord(c);
+		if ((o >= 48 && o <= 57) || (o >= 65 && o <= 90) || (o >= 97 && o <= 122) || c == '-' || c == '_' || c == '.' || c == '~')
+			out += c;
+		else
+			out += sprintf('%%%02X', o);
+	}
+	return out;
+}
+
+function encodeHost(host) {
+	if (index(host, ':') >= 0)
+		return '[' + host + ']';
+	return host;
+}
+
+function addQuery(q, k, v) {
+	if (v != null && sprintf('%s', v) != '')
+		push(q, k + '=' + pctEncode(v));
+}
+
+function actionExportLink(id) {
+	let data = loadStore();
+	let s = findServer(data, id);
+	if (!s)
+		return { ok: false, error: tr('节点不存在', 'Node does not exist') };
+	let host = encodeHost(s.server || '');
+	let port = int(s.port);
+	let name = pctEncode(s.name || '');
+	let link = '';
+	let q = [];
+	if (s.type == 'hysteria2') {
+		if (toBool(s.realm_enabled))
+			return { ok: false, error: tr('Realm 节点暂不支持导出链接', 'Realm nodes cannot be exported as links yet') };
+		addQuery(q, 'sni', s.sni);
+		if (toBool(s.insecure)) push(q, 'insecure=1');
+		addQuery(q, 'obfs', s.obfs_type);
+		addQuery(q, 'obfs-password', s.obfs_password);
+		let pr = splitList(s.server_ports);
+		if (length(pr) > 0)
+			addQuery(q, 'mport', join(',', pr));
+		addQuery(q, 'alpn', s.tls_alpn);
+		addQuery(q, 'pinSHA256', s.tls_certificate_public_key_sha256);
+		link = 'hy2://' + pctEncode(s.password) + '@' + host + ':' + port + '/';
+		if (length(q) > 0) link += '?' + join('&', q);
+		if (name != '') link += '#' + name;
+	} else if (s.type == 'vless') {
+		push(q, 'encryption=none');
+		addQuery(q, 'flow', s.flow);
+		push(q, 'security=' + (toBool(s.tls_reality_enabled) ? 'reality' : 'tls'));
+		addQuery(q, 'sni', s.sni);
+		addQuery(q, 'fp', s.tls_utls_fingerprint);
+		if (toBool(s.tls_reality_enabled)) {
+			addQuery(q, 'pbk', s.tls_reality_public_key);
+			addQuery(q, 'sid', s.tls_reality_short_id);
+		}
+		let trans = (s.transport_type != '' ? s.transport_type : 'tcp');
+		addQuery(q, 'type', trans);
+		if (trans != 'tcp') {
+			addQuery(q, 'path', s.transport_path);
+			addQuery(q, 'host', s.transport_host);
+			addQuery(q, 'serviceName', s.transport_service_name);
+		}
+		addQuery(q, 'alpn', s.tls_alpn);
+		if (toBool(s.insecure)) push(q, 'insecure=1');
+		link = 'vless://' + pctEncode(s.uuid) + '@' + host + ':' + port + '?' + join('&', q);
+		if (name != '') link += '#' + name;
+	} else if (s.type == 'trojan') {
+		push(q, 'security=tls');
+		addQuery(q, 'sni', s.sni);
+		addQuery(q, 'fp', s.tls_utls_fingerprint);
+		let trans = (s.transport_type != '' ? s.transport_type : 'tcp');
+		addQuery(q, 'type', trans);
+		if (trans != 'tcp') {
+			addQuery(q, 'path', s.transport_path);
+			addQuery(q, 'host', s.transport_host);
+			addQuery(q, 'serviceName', s.transport_service_name);
+		}
+		addQuery(q, 'alpn', s.tls_alpn);
+		if (toBool(s.insecure)) push(q, 'insecure=1');
+		link = 'trojan://' + pctEncode(s.password) + '@' + host + ':' + port + '?' + join('&', q);
+		if (name != '') link += '#' + name;
+	} else if (s.type == 'shadowsocks') {
+		link = 'ss://' + b64enc(s.method + ':' + s.password) + '@' + host + ':' + port;
+		if (name != '') link += '#' + name;
+	} else if (s.type == 'vmess') {
+		let net = (s.transport_type != '' ? s.transport_type : 'tcp');
+		let path = (net == 'grpc') ? s.transport_service_name : s.transport_path;
+		let j = {
+			v: '2', ps: s.name, add: s.server, port: sprintf('%s', port),
+			id: s.uuid, aid: sprintf('%s', s.vmess_alter_id),
+			scy: s.vmess_security, net: net, type: 'none',
+			host: s.transport_host, path: path,
+			tls: toBool(s.tls) ? 'tls' : '', sni: s.sni,
+			alpn: s.tls_alpn, fp: s.tls_utls_fingerprint
+		};
+		link = 'vmess://' + b64enc(sprintf('%J', j));
+	} else {
+		return { ok: false, error: tr('不支持的节点类型', 'Unsupported node type') };
+	}
+	return { ok: true, id: s.id, name: s.name, type: s.type, link: link };
+}
+
+function defaultWanInterface() {
+	let out = trim(run('ip -4 route show default 2>/dev/null | head -n 1').out ?? '');
+	let parts = split(out, ' ');
+	for (let i = 0; i < length(parts); i++)
+		if (parts[i] == 'dev' && i + 1 < length(parts))
+			return parts[i + 1];
+	return '';
+}
+
+function stopTestProcess() {
+	let pid = trim(readfile(TEST_PID) ?? '');
+	if (pid != '' && isNumeric(pid))
+		run('kill ' + pid + ' 2>/dev/null || true');
+	run('rm -f ' + shQuote(TEST_PID));
+}
+
+function actionTestNode(id) {
+	let data = loadStore();
+	let s = findServer(data, id);
+	if (!s)
+		return { ok: false, error: tr('节点不存在', 'Node does not exist') };
+	let ob = buildOutbound(s);
+	let wan = defaultWanInterface();
+	if (!ob.bind_interface && wan != '')
+		ob.bind_interface = wan;
+	let cfg = {
+		log: { level: 'error', timestamp: true },
+		dns: {
+			servers: [{ type: 'udp', tag: 'domestic-dns', server: '223.5.5.5', server_port: 53 }],
+			final: 'domestic-dns'
+		},
+		inbounds: [{ type: 'mixed', tag: 'test-in', listen: '127.0.0.1', listen_port: 15330 }],
+		outbounds: [{ type: 'direct', tag: 'direct-out' }, ob],
+		route: { auto_detect_interface: true, final: 'main-out', default_domain_resolver: 'domestic-dns' }
+	};
+	stopTestProcess();
+	if (!writefile(TEST_CFG, sprintf('%J\n', cfg)))
+		return { ok: false, error: tr('无法写入测试配置', 'Cannot write test config') };
+	chmod(TEST_CFG, 384);
+	run('rm -f ' + shQuote(TEST_LOG));
+	run('( ' + PROG + ' run -c ' + shQuote(TEST_CFG) + ' -D /etc/sing-box >' + shQuote(TEST_LOG) + ' 2>&1 & echo $! > ' + shQuote(TEST_PID) + ' )');
+	run('sleep 1');
+	let curl = run('curl -sS -o /dev/null --max-time 8 --connect-timeout 4 --socks5-hostname 127.0.0.1:15330 -w ' + shQuote('%{http_code} %{time_total}') + ' ' + shQuote('https://www.gstatic.com/generate_204'));
+	let ok = false, ms = 0, code = '', err = '';
+	if (curl.code == 0) {
+		let parts = split(trim(curl.out), ' ');
+		code = parts[0] ?? '';
+		if (code != '' && code != '000') {
+			let sec = parts[1] ?? '0';
+			let sp = split(sec, '.');
+			ms = int(sp[0] ?? '0') * 1000 + int(substr((sp[1] ?? '0') + '000', 0, 3));
+			ok = true;
+		}
+	}
+	if (!ok) {
+		let log = trim(run('tail -n 2 ' + shQuote(TEST_LOG) + ' 2>/dev/null').out ?? '');
+		err = trim(curl.out || 'curl failed');
+		if (log != '')
+			err += ' | ' + log;
+		err = substr(err, 0, 500);
+	}
+	stopTestProcess();
+	unlink(TEST_CFG);
+	unlink(TEST_LOG);
+	if (ok)
+		return { ok: true, id: s.id, name: s.name, ms: ms, status: code };
+	return { ok: false, error: tr('节点测试失败: ', 'Node test failed: ') + err };
+}
+
+function actionStart() {
+	let chk = run(PROG + ' check -c ' + RAW_FILE);
+	if (chk.code != 0)
+		return { ok: false, error: tr('配置校验失败: ', 'Config validation failed: ') + trim(chk.out) };
+
+	if (!isRunning()) {
+		if (tunUp())
+			stopAndWait();
+		run(SERVICE + ' start');
+		if (!waitRunning())
+			return { ok: false, error: tr('sing-box-raw 启动失败，请查看 logread', 'sing-box-raw failed to start, check logread') };
+	}
+	setDnsProxy();
+	return { ok: true };
+}
+
+function actionStop() {
+	setDnsDirect();
+	if (isRunning())
+		run(SERVICE + ' stop');
+	return { ok: true };
+}
+
+function actionRestart() {
+	let chk = run(PROG + ' check -c ' + RAW_FILE);
+	if (chk.code != 0)
+		return { ok: false, error: tr('配置校验失败: ', 'Config validation failed: ') + trim(chk.out) };
+
+	if (!restartService())
+		return { ok: false, error: tr('sing-box-raw 重启失败，请查看 logread', 'sing-box-raw failed to restart, check logread') };
+	setDnsProxy();
+	return { ok: true };
+}
+
+function actionSetEnabled(arg) {
+	let on = toBool(arg);
+	let r = run(SERVICE + (on ? ' enable' : ' disable'));
+	if (r.code != 0)
+		return { ok: false, error: trim(r.out) || tr('设置开机自启失败', 'Failed to set boot autostart') };
+	return { ok: true, enabled: on };
+}
+
+let action = (length(ARGV) > 0) ? ARGV[0] : 'state';
+let res = null;
+let lockActions = [
+	'save', 'activate', 'delete', 'import-link', 'import-hy2', 'import-vless',
+	'subscription-save', 'subscription-update', 'subscription-auto',
+	'save-rule-set', 'delete-rule-set',
+	'save-config-rule', 'delete-config-rule', 'move-config-rule', 'save-routing-settings',
+	'delete-subscription-nodes', 'restore-backup', 'test-node', 'move-node'
+];
+let locked = false;
+if (inArray(lockActions, action)) {
+	if (!acquireLock()) {
+		res = { ok: false, error: tr('另一个操作正在进行中，请稍后重试', 'Another operation is in progress; please try again') };
+	} else {
+		locked = true;
+	}
+}
+
+if (res == null) {
+	if (action == 'state')
+		res = actionState();
+	else if (action == 'save')
+		res = actionSave(ARGV[1] ?? '');
+	else if (action == 'activate')
+		res = actionActivate(ARGV[1] ?? '');
+	else if (action == 'delete')
+		res = actionDelete(ARGV[1] ?? '');
+	else if (action == 'import-link')
+		res = actionImportLink(ARGV[1] ?? '', ARGV[2] ?? '0');
+	else if (action == 'import-hy2')
+		res = actionImportHy2(ARGV[1] ?? '', ARGV[2] ?? '0');
+	else if (action == 'import-vless')
+		res = actionImportVless(ARGV[1] ?? '', ARGV[2] ?? '0');
+	else if (action == 'export-link')
+		res = actionExportLink(ARGV[1] ?? '');
+	else if (action == 'test-node')
+		res = actionTestNode(ARGV[1] ?? '');
+	else if (action == 'start')
+		res = actionStart();
+	else if (action == 'stop')
+		res = actionStop();
+	else if (action == 'restart')
+		res = actionRestart();
+	else if (action == 'set-enabled')
+		res = actionSetEnabled(ARGV[1] ?? '0');
+	else if (action == 'subscription-save')
+		res = actionSubscriptionSave(ARGV[1] ?? '', ARGV[2] ?? '0', ARGV[3] ?? '');
+	else if (action == 'subscription-update')
+		res = actionSubscriptionUpdate(ARGV[1] ?? '', ARGV[2] ?? '0', ARGV[3] ?? '');
+	else if (action == 'subscription-auto')
+		res = actionSubscriptionAuto();
+	else if (action == 'save-rule-set')
+		res = actionSaveRuleSet(ARGV[1] ?? '');
+	else if (action == 'delete-rule-set')
+		res = actionDeleteRuleSet(ARGV[1] ?? '');
+	else if (action == 'save-config-rule')
+		res = actionSaveConfigRule(ARGV[1] ?? '');
+	else if (action == 'delete-config-rule')
+		res = actionDeleteConfigRule(ARGV[1] ?? '');
+	else if (action == 'move-config-rule')
+		res = actionMoveConfigRule(ARGV[1] ?? '');
+	else if (action == 'save-routing-settings')
+		res = actionSaveRoutingSettings(ARGV[1] ?? '');
+	else if (action == 'delete-subscription-nodes')
+		res = actionDeleteSubscriptionNodes();
+	else if (action == 'move-node')
+		res = actionMoveNode(ARGV[1] ?? '');
+	else if (action == 'restore-backup')
+		res = actionRestoreBackup();
+	else
+		res = { ok: false, error: tr('未知操作: ', 'Unknown action: ') + action };
+}
+
+if (locked)
+	releaseLock();
+
+printf('%J\n', res);

@@ -1,0 +1,851 @@
+msgid ""
+msgstr "Plural-Forms: nplurals=2; plural=(n != 1);\n"
+msgid "操作失败"
+msgstr "Operation failed"
+
+msgid "操作失败："
+msgstr "Operation failed: "
+
+msgid "确认操作"
+msgstr "Confirm"
+
+msgid "取消"
+msgstr "Cancel"
+
+msgid "确定"
+msgstr "OK"
+
+msgid "Singternet 代理管理面板"
+msgstr "Singternet Proxy Manager"
+
+msgid "加载状态失败："
+msgstr "Failed to load state: "
+
+msgid "未知错误"
+msgstr "Unknown error"
+
+msgid "hy2://密码@服务器:443/?sni=example.com&insecure=1&obfs=salamander&obfs-password=xxx&mport=20000-30000#节点名\\nvless://uuid@服务器:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=xxx&sid=abcd&type=tcp#节点名"
+msgstr "hy2://password@server:443/?sni=example.com&insecure=1&obfs=salamander&obfs-password=xxx&mport=20000-30000#node-name\\nvless://uuid@server:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=xxx&sid=abcd&type=tcp#node-name"
+
+msgid "请先粘贴分享链接"
+msgstr "Paste a share link first"
+
+msgid "已更新节点："
+msgstr "Updated node: "
+
+msgid "已导入节点："
+msgstr "Imported node: "
+
+msgid "一键导入"
+msgstr "Quick Import"
+
+msgid "一键导入分享链接"
+msgstr "Quick Import Share Link"
+
+msgid "分享链接"
+msgstr "Share Link"
+
+msgid "支持 hy2://、hysteria2://、vless://、trojan://、ss:// 和 vmess:// 链接。解析密码、UUID、flow、Reality（sni/fp/pbk/sid）、TLS、传输方式（tcp/ws/grpc/httpupgrade）、端口跳跃、混淆等参数。"
+msgstr "Supports hy2://, hysteria2://, vless://, trojan://, ss:// and vmess:// links. Parses password, UUID, flow, Reality (sni/fp/pbk/sid), TLS, transport (tcp/ws/grpc/httpupgrade), port hopping, obfuscation and more."
+
+msgid "设为当前节点"
+msgstr "Set as Active Node"
+
+msgid "导入后立即切换并重启 sing-box"
+msgstr "Switch to it and restart sing-box after import"
+
+msgid "隐藏"
+msgstr "Hide"
+
+msgid "显示"
+msgstr "Show"
+
+msgid "订阅设置已保存"
+msgstr "Subscription settings saved"
+
+msgid "保存订阅设置"
+msgstr "Save Subscription Settings"
+
+msgid "订阅更新完成：新增 %s，更新 %s，移除 %s"
+msgstr "Subscription updated: %s added, %s updated, %s removed"
+
+msgid "立即更新订阅"
+msgstr "Update Subscription Now"
+
+msgid "从未更新"
+msgstr "Never"
+
+msgid "最近更新："
+msgstr "Last updated: "
+
+msgid "最近尝试："
+msgstr "Last attempt: "
+
+msgid "节点数："
+msgstr "Nodes: "
+
+msgid "跳过："
+msgstr "Skipped: "
+
+msgid "上次错误："
+msgstr "Last error: "
+
+msgid "订阅链接"
+msgstr "Subscription"
+
+msgid "订阅 URL"
+msgstr "Subscription URL"
+
+msgid "支持标准 Base64 编码、纯文本 URI 列表和 Clash / Mihomo YAML 订阅；支持 hy2://、vless://、trojan://、ss://、vmess://。刷新时只替换订阅来源节点，手动节点保留。"
+msgstr "Supports standard Base64-encoded, plain-text URI lists and Clash / Mihomo YAML subscriptions; supports hy2://, vless://, trojan://, ss://, vmess://. Refreshing replaces only subscription-sourced nodes and keeps manual nodes."
+
+msgid "更新间隔（分钟）"
+msgstr "Update Interval (minutes)"
+
+msgid "0 表示关闭自动更新；大于 0 时通过 cron 每分钟检查并按间隔更新。"
+msgstr "0 disables automatic updates; values greater than 0 use cron to check every minute and update at the configured interval."
+
+msgid "留空使用 sing-box-raw/1.4；部分服务商需要 Clash UA 才会返回 Clash YAML，例如 clash-verge/v2.2.3。"
+msgstr "Leave empty to use sing-box-raw/1.4; some providers only return Clash YAML for a Clash User-Agent, e.g. clash-verge/v2.2.3."
+
+msgid "规则集标签"
+msgstr "Rule Set Tag"
+
+msgid "唯一标识，重命名时会同步更新路由和 DNS 规则中的引用"
+msgstr "Unique identifier; renaming also updates references in route and DNS rules"
+
+msgid "规则集类型"
+msgstr "Rule Set Type"
+
+msgid "规则集格式"
+msgstr "Rule Set Format"
+
+msgid "远程 URL"
+msgstr "Remote URL"
+
+msgid "remote 规则集地址，支持 http(s)"
+msgstr "Remote rule set URL; http(s) supported"
+
+msgid "本地路径"
+msgstr "Local Path"
+
+msgid "local 规则集文件路径"
+msgstr "Local rule set file path"
+
+msgid "更新间隔"
+msgstr "Update Interval"
+
+msgid "sing-box 规则集下载更新间隔，例如 12h、7d；留空使用核心默认"
+msgstr "sing-box rule set download interval, e.g. 12h, 7d; leave empty for core default"
+
+msgid "HTTP 客户端"
+msgstr "HTTP Client"
+
+msgid "下载规则集使用的 http_client 标签，例如 direct-http"
+msgstr "http_client tag used to download the rule set, e.g. direct-http"
+
+msgid "添加规则集"
+msgstr "Add Rule Set"
+
+msgid "更新规则集"
+msgstr "Update Rule Set"
+
+msgid "规则集已保存"
+msgstr "Rule set saved"
+
+msgid "取消编辑"
+msgstr "Cancel Edit"
+
+msgid "编辑"
+msgstr "Edit"
+
+msgid "该规则集仍被路由或 DNS 规则引用，无法删除"
+msgstr "This rule set is still referenced by route or DNS rules and cannot be deleted"
+
+msgid "规则集已删除"
+msgstr "Rule set deleted"
+
+msgid "确认删除规则集“%s”？"
+msgstr "Delete rule set \"%s\"?"
+
+msgid "删除"
+msgstr "Delete"
+
+msgid "引用中"
+msgstr "Referenced"
+
+msgid "未引用"
+msgstr "Unused"
+
+msgid "规则集"
+msgstr "Rule Sets"
+
+msgid "标签"
+msgstr "Tag"
+
+msgid "类型 / 格式"
+msgstr "Type / Format"
+
+msgid "地址"
+msgstr "Address"
+
+msgid "操作"
+msgstr "Actions"
+
+msgid "暂无规则集。"
+msgstr "No rule sets yet."
+
+msgid "添加 / 编辑规则集"
+msgstr "Add / Edit Rule Set"
+
+msgid "路由 / DNS 默认出站已保存"
+msgstr "Route / DNS defaults saved"
+
+msgid "保存默认出站"
+msgstr "Save Defaults"
+
+msgid "路由 / DNS 默认出站"
+msgstr "Route / DNS Default Outbound"
+
+msgid "路由默认出站"
+msgstr "Route Final Outbound"
+
+msgid "DNS 默认服务器"
+msgstr "DNS Final Server"
+
+msgid "规则 JSON 解析失败："
+msgstr "Failed to parse rule JSON: "
+
+msgid "规则必须是 JSON 对象"
+msgstr "Rule must be a JSON object"
+
+msgid "规则已保存"
+msgstr "Rule saved"
+
+msgid "添加规则"
+msgstr "Add Rule"
+
+msgid "更新规则"
+msgstr "Update Rule"
+
+msgid "规则已上移"
+msgstr "Rule moved up"
+
+msgid "上移"
+msgstr "Move Up"
+
+msgid "规则已下移"
+msgstr "Rule moved down"
+
+msgid "下移"
+msgstr "Move Down"
+
+msgid "确认删除规则 #%s？"
+msgstr "Delete rule #%s?"
+
+msgid "规则已删除"
+msgstr "Rule deleted"
+
+msgid "规则 JSON"
+msgstr "Rule JSON"
+
+msgid "暂无规则。"
+msgstr "No rules yet."
+
+msgid "添加 / 编辑规则"
+msgstr "Add / Edit Rule"
+
+msgid "规则对象"
+msgstr "Rule Object"
+
+msgid "编辑单个规则对象，保存前会执行 sing-box check；支持 sing-box 原生规则字段。"
+msgstr "Edit a single rule object; sing-box check runs before saving; native sing-box rule fields are supported."
+
+msgid "路由规则 (route.rules)"
+msgstr "Route Rules (route.rules)"
+
+msgid "DNS 规则 (dns.rules)"
+msgstr "DNS Rules (dns.rules)"
+
+msgid "协议类型"
+msgstr "Protocol"
+
+msgid "名称"
+msgstr "Name"
+
+msgid "例如：JP-Hy2 / JP-Reality"
+msgstr "e.g. JP-Hy2 / JP-Reality"
+
+msgid "用于在列表中识别"
+msgstr "Used to identify the node in the list"
+
+msgid "服务器地址"
+msgstr "Server Address"
+
+msgid "IP 或域名"
+msgstr "IP or domain"
+
+msgid "主端口"
+msgstr "Primary Port"
+
+msgid "加密方式"
+msgstr "Cipher Method"
+
+msgid "VLESS / VMess 节点必填，可随分享链接导入"
+msgstr "Required for VLESS / VMess nodes; can be imported from a share link"
+
+msgid "VMess 加密"
+msgstr "VMess Security"
+
+msgid "启用 TLS"
+msgstr "Enable TLS"
+
+msgid "传输方式"
+msgstr "Transport"
+
+msgid "传输路径"
+msgstr "Transport Path"
+
+msgid "ws / httpupgrade 的 path"
+msgstr "ws / httpupgrade path"
+
+msgid "传输 Host"
+msgstr "Transport Host"
+
+msgid "ws / httpupgrade 的 Host 请求头"
+msgstr "ws / httpupgrade Host header"
+
+msgid "gRPC 服务名"
+msgstr "gRPC Service Name"
+
+msgid "不使用"
+msgstr "None"
+
+msgid "VLESS + Reality 常用 xtls-rprx-vision，可留空"
+msgstr "Commonly xtls-rprx-vision for VLESS + Reality; can be left empty"
+
+msgid "启用 Reality（关闭则使用普通 TLS）"
+msgstr "Enable Reality (uses normal TLS when disabled)"
+
+msgid "uTLS 指纹"
+msgstr "uTLS Fingerprint"
+
+msgid "例如 chrome / firefox / safari；Reality 留空默认 chrome"
+msgstr "e.g. chrome / firefox / safari; defaults to chrome when empty for Reality"
+
+msgid "pbk，43 位 base64url 字符串"
+msgstr "pbk, 43-character base64url string"
+
+msgid "十六进制，偶数位且不超过 16 位，可留空"
+msgstr "Hex, even length up to 16 characters; optional"
+
+msgid "密码"
+msgstr "Password"
+
+msgid "端口跳跃范围"
+msgstr "Port Hopping Range"
+
+msgid "设置后忽略主端口；支持 起始:结束 或 起始-结束，多个用逗号分隔；可被 hy2:// 的 mport 导入"
+msgstr "Overrides the primary port when set; supports start:end or start-end, comma-separated; imported from hy2:// mport"
+
+msgid "端口跳跃间隔"
+msgstr "Hop Interval"
+
+msgid "默认 30s"
+msgstr "Default 30s"
+
+msgid "最大跳跃间隔"
+msgstr "Max Hop Interval"
+
+msgid "在 hop_interval 和该值之间随机选择"
+msgstr "Randomly chosen between hop_interval and this value"
+
+msgid "保存后立即切换到该节点（若正在运行会重启 sing-box）"
+msgstr "Switch to this node immediately after saving (restarts sing-box if running)"
+
+msgid "混淆类型"
+msgstr "Obfuscation Type"
+
+msgid "混淆密码"
+msgstr "Obfuscation Password"
+
+msgid "Gecko 最小数据包大小"
+msgstr "Gecko Min Packet Size"
+
+msgid "Gecko 最大数据包大小"
+msgstr "Gecko Max Packet Size"
+
+msgid "网络协议"
+msgstr "Network"
+
+msgid "默认（全部）"
+msgstr "Default (all)"
+
+msgid "上行带宽 (Mbps)"
+msgstr "Upload (Mbps)"
+
+msgid "留空使用 BBR"
+msgstr "Leave empty to use BBR"
+
+msgid "下行带宽 (Mbps)"
+msgstr "Download (Mbps)"
+
+msgid "BBR 配置"
+msgstr "BBR Profile"
+
+msgid "默认（standard）"
+msgstr "Default (standard)"
+
+msgid "启用 brutal_debug 日志"
+msgstr "Enable brutal_debug logging"
+
+msgid "Chrome QUIC 指纹"
+msgstr "Chrome QUIC Fingerprint"
+
+msgid "禁用 disable_chrome_parrot（禁用 Chrome 指纹模仿）"
+msgstr "Disable disable_chrome_parrot (disable Chrome fingerprint imitation)"
+
+msgid "例如 example.com"
+msgstr "e.g. example.com"
+
+msgid "留空则由核心默认处理"
+msgstr "Leave empty to let the core decide"
+
+msgid "证书校验"
+msgstr "Certificate Check"
+
+msgid "跳过证书校验（insecure，不安全）"
+msgstr "Skip certificate verification (insecure, unsafe)"
+
+msgid "SNI 发送"
+msgstr "Send SNI"
+
+msgid "禁用 SNI（disable_sni）"
+msgstr "Disable SNI (disable_sni)"
+
+msgid "逗号分隔，例如 h3 或 h3,http/1.1"
+msgstr "Comma-separated, e.g. h3 or h3,http/1.1"
+
+msgid "最低 TLS 版本"
+msgstr "Min TLS Version"
+
+msgid "默认"
+msgstr "Default"
+
+msgid "最高 TLS 版本"
+msgstr "Max TLS Version"
+
+msgid "TLS 密码套件"
+msgstr "TLS Cipher Suites"
+
+msgid "逗号分隔，留空使用默认"
+msgstr "Comma-separated; leave empty for default"
+
+msgid "例如 TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384"
+msgstr "e.g. TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384"
+
+msgid "TLS 曲线偏好"
+msgstr "TLS Curve Preferences"
+
+msgid "逗号分隔"
+msgstr "Comma-separated"
+
+msgid "公钥 SHA-256 指纹"
+msgstr "Public Key SHA-256 Pin"
+
+msgid "base64，多个用逗号分隔"
+msgstr "base64, multiple values comma-separated"
+
+msgid "certificate_public_key_sha256；hy2:// 的 pinSHA256 会导入到这里"
+msgstr "certificate_public_key_sha256; hy2:// pinSHA256 is imported here"
+
+msgid "客户端证书路径"
+msgstr "Client Certificate Path"
+
+msgid "客户端私钥路径"
+msgstr "Client Key Path"
+
+msgid "TLS 握手超时"
+msgstr "TLS Handshake Timeout"
+
+msgid "启用 ECH"
+msgstr "Enable ECH"
+
+msgid "ECH 配置路径"
+msgstr "ECH Config Path"
+
+msgid "ECH 查询域名"
+msgstr "ECH Query Server Name"
+
+msgid "覆盖 ECH HTTPS 查询域名"
+msgstr "Override ECH HTTPS query domain"
+
+msgid "初始 QUIC 包大小"
+msgstr "Initial QUIC Packet Size"
+
+msgid "例如 1200"
+msgstr "e.g. 1200"
+
+msgid "路径 MTU 发现"
+msgstr "Path MTU Discovery"
+
+msgid "禁用 disable_path_mtu_discovery"
+msgstr "Disable disable_path_mtu_discovery"
+
+msgid "空闲超时"
+msgstr "Idle Timeout"
+
+msgid "disable_chrome_parrot 未禁用时可能被 Chrome 参数覆盖"
+msgstr "May be overridden by Chrome parameters unless disable_chrome_parrot is enabled"
+
+msgid "保活周期"
+msgstr "Keep Alive Period"
+
+msgid "流接收窗口"
+msgstr "Stream Receive Window"
+
+msgid "连接接收窗口"
+msgstr "Connection Receive Window"
+
+msgid "最大并发流"
+msgstr "Max Concurrent Streams"
+
+msgid "例如 100"
+msgstr "e.g. 100"
+
+msgid "上游出站 (detour)"
+msgstr "Upstream Outbound (detour)"
+
+msgid "例如 direct-out，留空默认"
+msgstr "e.g. direct-out; leave empty for default"
+
+msgid "绑定接口"
+msgstr "Bind Interface"
+
+msgid "例如 pppoe-wan"
+msgstr "e.g. pppoe-wan"
+
+msgid "IPv4 绑定地址"
+msgstr "IPv4 Bind Address"
+
+msgid "例如 10.0.0.2"
+msgstr "e.g. 10.0.0.2"
+
+msgid "IPv6 绑定地址"
+msgstr "IPv6 Bind Address"
+
+msgid "例如 2001:db8::2"
+msgstr "e.g. 2001:db8::2"
+
+msgid "不保留端口"
+msgstr "No Bind Port"
+
+msgid "启用 bind_address_no_port"
+msgstr "Enable bind_address_no_port"
+
+msgid "路由标记"
+msgstr "Routing Mark"
+
+msgid "例如 100 或 0x64"
+msgstr "e.g. 100 or 0x64"
+
+msgid "复用地址"
+msgstr "Reuse Address"
+
+msgid "启用 reuse_addr"
+msgstr "Enable reuse_addr"
+
+msgid "网络命名空间"
+msgstr "Network Namespace"
+
+msgid "netns 名称或路径"
+msgstr "netns name or path"
+
+msgid "连接超时"
+msgstr "Connect Timeout"
+
+msgid "启用 tcp_fast_open"
+msgstr "Enable tcp_fast_open"
+
+msgid "启用 tcp_multi_path"
+msgstr "Enable tcp_multi_path"
+
+msgid "TCP 保活"
+msgstr "TCP Keep Alive"
+
+msgid "禁用 disable_tcp_keep_alive"
+msgstr "Disable disable_tcp_keep_alive"
+
+msgid "TCP 保活周期"
+msgstr "TCP Keep Alive Period"
+
+msgid "TCP 保活间隔"
+msgstr "TCP Keep Alive Interval"
+
+msgid "UDP 分片"
+msgstr "UDP Fragment"
+
+msgid "启用 udp_fragment"
+msgstr "Enable udp_fragment"
+
+msgid "域名解析器"
+msgstr "Domain Resolver"
+
+msgid "例如 domestic-dns"
+msgstr "e.g. domestic-dns"
+
+msgid "Realm 会合"
+msgstr "Realm Rendezvous"
+
+msgid "启用 realm（会替代服务器地址 / 端口 / 端口跳跃）"
+msgstr "Enable realm (replaces server address / port / port hopping)"
+
+msgid "目标服务器注册的 slot id"
+msgstr "Slot ID registered on the target server"
+
+msgid "STUN 服务器"
+msgstr "STUN Servers"
+
+msgid "多个用逗号分隔"
+msgstr "Multiple values comma-separated"
+
+msgid "Realm IP 版本"
+msgstr "Realm IP Version"
+
+msgid "不限制"
+msgstr "Unrestricted"
+
+msgid "Realm 端口映射"
+msgstr "Realm Port Mapping"
+
+msgid "启用 UPnP / NAT-PMP 端口映射"
+msgstr "Enable UPnP / NAT-PMP port mapping"
+
+msgid "映射超时"
+msgstr "Mapping Timeout"
+
+msgid "映射租期"
+msgstr "Mapping Lifetime"
+
+msgid "Realm HTTP 客户端"
+msgstr "Realm HTTP Client"
+
+msgid "http client tag（可选）"
+msgstr "http client tag (optional)"
+
+msgid "混淆 / 带宽 / 拥塞控制"
+msgstr "Obfuscation / Bandwidth / Congestion Control"
+
+msgid "TLS 参数"
+msgstr "TLS Parameters"
+
+msgid "传输方式（Transport）"
+msgstr "Transport"
+
+msgid "QUIC / HTTP2 参数"
+msgstr "QUIC / HTTP2 Parameters"
+
+msgid "拨号字段（Dial）"
+msgstr "Dial Fields"
+
+msgid "Realm 会合（可选）"
+msgstr "Realm Rendezvous (optional)"
+
+msgid "节点已更新"
+msgstr "Node updated"
+
+msgid "节点已添加"
+msgstr "Node added"
+
+msgid "添加节点"
+msgstr "Add Node"
+
+msgid "更新 %s 节点"
+msgstr "Update %s Node"
+
+msgid "添加 %s 节点"
+msgstr "Add %s Node"
+
+msgid "运行中"
+msgstr "Running"
+
+msgid "已停止"
+msgstr "Stopped"
+
+msgid "未设置"
+msgstr "Not set"
+
+msgid "Sing-box 已停止，dnsmasq 已切回直连 DNS"
+msgstr "Sing-box stopped; dnsmasq switched back to direct DNS"
+
+msgid "停止后会自动把 dnsmasq 上游切换到公共 DNS (223.5.5.5 / 119.29.29.29)，确认停止？"
+msgstr "Stopping will switch dnsmasq upstream to public DNS (223.5.5.5 / 119.29.29.29). Continue?"
+
+msgid "停止 Sing-box"
+msgstr "Stop Sing-box"
+
+msgid "Sing-box 已重启"
+msgstr "Sing-box restarted"
+
+msgid "重启 Sing-box"
+msgstr "Restart Sing-box"
+
+msgid "Sing-box 已启动，dnsmasq 已指向 127.0.0.1#5333"
+msgstr "Sing-box started; dnsmasq now points to 127.0.0.1#5333"
+
+msgid "启动 Sing-box"
+msgstr "Start Sing-box"
+
+msgid "已开启开机自启"
+msgstr "Boot autostart enabled"
+
+msgid "已关闭开机自启"
+msgstr "Boot autostart disabled"
+
+msgid "关闭开机自启"
+msgstr "Disable Autostart"
+
+msgid "开启开机自启"
+msgstr "Enable Autostart"
+
+msgid "已恢复上一份配置"
+msgstr "Previous configuration restored"
+
+msgid "将交换当前配置与上一份备份并重启服务，确认恢复？"
+msgstr "This swaps the current configuration with the previous backup and restarts the service. Continue?"
+
+msgid "恢复上一份配置"
+msgstr "Restore Previous Config"
+
+msgid "运行状态"
+msgstr "Status"
+
+msgid "singtun0 已创建"
+msgstr "singtun0 created"
+
+msgid "未创建"
+msgstr "Not created"
+
+msgid "开机自启:"
+msgstr "Autostart: "
+
+msgid "是"
+msgstr "Yes"
+
+msgid "否"
+msgstr "No"
+
+msgid "版本:"
+msgstr "Version: "
+
+msgid "当前节点："
+msgstr "Current node: "
+
+msgid "启动/停止会自动切换 dnsmasq 上游：启动 → 127.0.0.1:5333，停止 → 直连 DNS。"
+msgstr "Starting/stopping automatically switches the dnsmasq upstream: start → 127.0.0.1:5333, stop → direct DNS."
+
+msgid "仅控制 sing-box-raw 主代理实例。"
+msgstr "Controls only the main sing-box-raw proxy instance."
+
+msgid "链接已复制"
+msgstr "Link copied"
+
+msgid "复制链接"
+msgstr "Copy Link"
+
+msgid "分享节点："
+msgstr "Share Node: "
+
+msgid "分享链接包含节点凭据，请谨慎保存和发送。"
+msgstr "Share links contain node credentials; store and send them carefully."
+
+msgid "关闭"
+msgstr "Close"
+
+msgid "未测试"
+msgstr "Not tested"
+
+msgid "已切换到节点："
+msgstr "Switched to node: "
+
+msgid "切换节点会重启 sing-box，可能短暂断流，继续？"
+msgstr "Switching nodes will restart sing-box and may briefly interrupt traffic. Continue?"
+
+msgid "设为当前"
+msgstr "Set Active"
+
+msgid "节点顺序已调整"
+msgstr "Node order updated"
+
+msgid "测试"
+msgstr "Test"
+
+msgid "分享"
+msgstr "Share"
+
+msgid "节点已删除"
+msgstr "Node deleted"
+
+msgid "这是当前使用中的节点，删除后会自动切换到其他节点并重启 sing-box，继续？"
+msgstr "This is the active node. Deleting it will switch to another node and restart sing-box. Continue?"
+
+msgid "确认删除节点“%s”？"
+msgstr "Delete node \"%s\"?"
+
+msgid "当前"
+msgstr "Active"
+
+msgid "订阅"
+msgstr "Subscription"
+
+msgid "失败"
+msgstr "Failed"
+
+msgid "测试中..."
+msgstr "Testing..."
+
+msgid "搜索名称 / 地址 / 类型"
+msgstr "Search name / address / type"
+
+msgid "全部来源"
+msgstr "All Sources"
+
+msgid "手动"
+msgstr "Manual"
+
+msgid "全部协议"
+msgstr "All Protocols"
+
+msgid "节点测试完成"
+msgstr "Node tests completed"
+
+msgid "测试当前列表"
+msgstr "Test Visible Nodes"
+
+msgid "订阅节点已删除"
+msgstr "Subscription nodes deleted"
+
+msgid "将删除所有订阅来源节点，手动节点保留，确认继续？"
+msgstr "This deletes all subscription-sourced nodes and keeps manual nodes. Continue?"
+
+msgid "删除订阅节点"
+msgstr "Delete Subscription Nodes"
+
+msgid "代理服务器列表 ("
+msgstr "Proxy Servers ("
+
+msgid "类型"
+msgstr "Type"
+
+msgid "暂无节点，请在下方导入或添加。"
+msgstr "No nodes yet. Import or add one below."
+
+msgid "手动添加 / 编辑节点"
+msgstr "Add / Edit Node Manually"
+
+msgid "导入链接"
+msgstr "Import Link"
+
+msgid "代理服务器列表"
+msgstr "Proxy Servers"
+

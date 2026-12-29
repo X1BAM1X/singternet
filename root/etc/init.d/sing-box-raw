@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+USE_PROCD=1
+START=99
+STOP=10
+PROG="/usr/bin/sing-box"
+CONF="/etc/sing-box/raw.json"
+
+start_service() {
+	procd_open_instance "sing-box-raw"
+	procd_set_param command "$PROG" run -c "$CONF" -D /etc/sing-box
+	procd_set_param file "$CONF"
+	procd_set_param stderr 1
+	procd_set_param respawn
+	procd_set_param limits core="unlimited"
+	procd_set_param limits nofile="1000000 1000000"
+	procd_close_instance
+}
+
+restart() {
+	stop
+	local i=0
+	while [ $i -lt 12 ]; do
+		[ ! -e /sys/class/net/singtun0 ] && break
+		sleep 1
+		i=$((i + 1))
+	done
+	sleep 1
+	start
+}

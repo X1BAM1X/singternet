@@ -1,0 +1,4 @@
+*.apk
+*.bak
+*.new
+__pycache__/

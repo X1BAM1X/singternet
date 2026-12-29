@@ -1,0 +1,13 @@
+{
+	"admin/services/singternet": {
+		"title": "Singternet",
+		"order": 55,
+		"action": {
+			"type": "view",
+			"path": "singternet/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-singternet" ]
+		}
+	}
+}

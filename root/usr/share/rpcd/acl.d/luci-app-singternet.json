@@ -1,0 +1,23 @@
+{
+	"luci-app-singternet": {
+		"description": "Grant access to Singternet manager",
+		"read": {
+			"file": {
+				"/usr/libexec/singbox-raw": [ "exec" ],
+				"/etc/sing-box/*": [ "read", "list" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/libexec/singbox-raw": [ "exec" ],
+				"/etc/sing-box/*": [ "read", "write", "list" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		}
+	}
+}
