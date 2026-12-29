@@ -18,6 +18,14 @@ node testing, backups and GPL-3.0-or-later licensed open source.
   Both are architecture-independent and work on all OpenWrt architectures (x86_64, aarch64/arm64,
   arm, mips, riscv64, etc.) as long as `sing-box` for that target is installed.
 
+## Screenshots
+
+| Import Link | Subscription |
+| --- | --- |
+| ![Import Link](docs/screenshots/import-link.png) | ![Subscription](docs/screenshots/subscription.png) |
+| **Rule Sets** | **Manual Node Form** |
+| ![Rule Sets](docs/screenshots/rule-sets.png) | ![Node Form](docs/screenshots/node-form.png) |
+
 ## Files
 
 ```text

@@ -18,6 +18,14 @@ VLESS + Reality/TLS、Trojan、Shadowsocks、VMess）、订阅（URI / Base64 / 
   两者均为架构无关包，适用于所有 OpenWrt 架构（x86_64、aarch64/arm64、arm、mips、riscv64 等），
   只需先为目标架构安装对应的 `sing-box` 包。
 
+## 界面截图
+
+| 导入链接 | 订阅链接 |
+| --- | --- |
+| ![导入链接](docs/screenshots/import-link.png) | ![订阅链接](docs/screenshots/subscription.png) |
+| **规则集** | **手动添加 / 编辑节点** |
+| ![规则集](docs/screenshots/rule-sets.png) | ![手动添加节点](docs/screenshots/node-form.png) |
+
 ## 文件结构
 
 ```text
