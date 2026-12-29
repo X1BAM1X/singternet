@@ -203,6 +203,17 @@ packaging scripts, CI workflows and documentation were drafted with AI and revie
 by the repository owner. All AI-assisted contributions are released under the same
 GPL-3.0-or-later license, without warranty.
 
+## Pull Requests
+
+Pull requests are welcome, but maintainer time is limited and this is a best-effort,
+whenever-I-have-time project. There is no SLA:
+
+- Small, focused PRs with a clear description are the most likely to be reviewed and merged.
+- For large refactors or new protocol/runtime features, please open an issue first to discuss direction.
+- A PR may sit for a while, be closed, or be cherry-picked/rewritten later; don't take it personally.
+- AI-assisted PRs are welcome, but please test your changes and explain what changed.
+- By submitting a PR you agree that your contribution is licensed under GPL-3.0-or-later.
+
 ## License
 
 This project is licensed under the GNU General Public License v3.0 or later.
