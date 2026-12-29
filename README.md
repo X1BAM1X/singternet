@@ -1,6 +1,9 @@
 # luci-app-singternet (Singternet)
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 [![Build and Release](https://github.com/X1BAM1X/singternet/actions/workflows/release.yml/badge.svg)](https://github.com/X1BAM1X/singternet/actions/workflows/release.yml)
+![AI-Assisted](https://img.shields.io/badge/AI-assisted-blueviolet)
 
 > Singternet keeps the legacy internal service name `sing-box-raw`, backend path
 > `/usr/libexec/singbox-raw` and config directory `/etc/sing-box/` for compatibility.
@@ -184,6 +187,13 @@ sh scripts/build-apk.sh dist
 
 Copy this directory into `package/` of an OpenWrt/ImmortalWrt buildroot and select
 `luci-app-singternet` in menuconfig.
+
+## AI-Assisted Build
+
+This project was built with AI assistance: code implementation, English/Chinese localization,
+packaging scripts, CI workflows and documentation were drafted with AI and reviewed/maintained
+by the repository owner. All AI-assisted contributions are released under the same
+GPL-3.0-or-later license, without warranty.
 
 ## License
 
